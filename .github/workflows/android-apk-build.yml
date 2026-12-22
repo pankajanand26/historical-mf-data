@@ -49,7 +49,7 @@ jobs:
         run: |
           set -o pipefail
           if ! gradle testDebugUnitTest assembleDebug --no-daemon > build.log 2>&1; then
-            ERR_LINES=$(grep -E '^e: |FAILURE:|> |What went wrong|Compilation error|Exception' build.log | head -n 15 | tr '\n' ' ' | cut -c1-800)
+            ERR_LINES=$(grep -E '^e: |FAILURE:|FAILED|What went wrong|AssertionError|Compilation error' build.log | head -n 15 | tr '\n' ' ' | cut -c1-800)
             echo "::error::Gradle build failed: ${ERR_LINES}"
             cat build.log
             exit 1

@@ -183,19 +183,31 @@ object FuzzySearch {
             else -> 2
         }
         if (maxDist > 0) {
-            for (ct in candidateTokens) {
-                if (abs(ct.length - qt.length) > maxDist + 2) continue
-                val dist = damerauLevenshtein(qt, ct, maxDist)
-                if (dist <= maxDist) {
-                    val typoScore = (105 - dist * 25).coerceAtLeast(45)
-                    best = maxOf(best, typoScore)
-                } else if (ct.length > qt.length && abs(ct.length - qt.length) <= 4) {
-                    // Check prefix of longer word (e.g. "flxi" vs "flexi", "midcp" vs "midcap")
-                    val prefixLen = min(ct.length, qt.length + 1)
-                    val pDist = damerauLevenshtein(qt, ct.substring(0, prefixLen), maxDist)
-                    if (pDist <= maxDist) {
-                        val typoScore = (85 - pDist * 20).coerceAtLeast(40)
+            for (i in candidateTokens.indices) {
+                val ct = candidateTokens[i]
+                if (abs(ct.length - qt.length) <= maxDist + 2) {
+                    val dist = damerauLevenshtein(qt, ct, maxDist)
+                    if (dist <= maxDist) {
+                        val typoScore = (105 - dist * 25).coerceAtLeast(45)
                         best = maxOf(best, typoScore)
+                    } else if (ct.length > qt.length && abs(ct.length - qt.length) <= 4) {
+                        val prefixLen = min(ct.length, qt.length + 1)
+                        val pDist = damerauLevenshtein(qt, ct.substring(0, prefixLen), maxDist)
+                        if (pDist <= maxDist) {
+                            val typoScore = (85 - pDist * 20).coerceAtLeast(40)
+                            best = maxOf(best, typoScore)
+                        }
+                    }
+                }
+                // Adjacent token pair matching (e.g., "midcp" -> "mid"+"cap" from "Mid-Cap", "flexicpa" -> "flexi"+"cap")
+                if (i + 1 < candidateTokens.size && qt.length >= 4) {
+                    val pair = ct + candidateTokens[i + 1]
+                    if (abs(pair.length - qt.length) <= maxDist) {
+                        val pDist = damerauLevenshtein(qt, pair, maxDist)
+                        if (pDist <= maxDist) {
+                            val typoScore = (98 - pDist * 22).coerceAtLeast(45)
+                            best = maxOf(best, typoScore)
+                        }
                     }
                 }
             }
