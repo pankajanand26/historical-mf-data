@@ -282,18 +282,35 @@ fun RangeSelectorRow(
 fun SchemePickerDialog(
     title: String,
     repository: MfRepository,
+    showHistoryFilter: Boolean = false,
     onDismiss: () -> Unit,
     onSelect: (Scheme) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    var withHistoryOnly by remember { mutableStateOf(showHistoryFilter) }
+    var navCounts by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     var results by remember { mutableStateOf<List<Scheme>>(emptyList()) }
     var totalCount by remember { mutableStateOf(0) }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(Unit) {
+        navCounts = repository.getNavCountsByScheme()
+    }
+
+    LaunchedEffect(query, withHistoryOnly, navCounts) {
         if (query.isNotEmpty()) delay(150)
         val filter = SchemeFilter(query = query)
-        totalCount = repository.countSchemes(filter)
-        results = repository.searchSchemes(filter, limit = 80, offset = 0)
+        if (withHistoryOnly && navCounts.isNotEmpty()) {
+            val all = repository.searchSchemes(filter, limit = 10_000, offset = 0)
+            val filtered = all.filter { (navCounts[it.schemeCode] ?: 0) >= 12 }
+                .let { list ->
+                    if (query.isBlank()) list.sortedByDescending { navCounts[it.schemeCode] ?: 0 } else list
+                }
+            totalCount = filtered.size
+            results = filtered.take(120)
+        } else {
+            totalCount = repository.countSchemes(filter)
+            results = repository.searchSchemes(filter, limit = 100, offset = 0)
+        }
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -309,10 +326,10 @@ fun SchemePickerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(title, style = MaterialTheme.typography.titleLarge)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            "$totalCount matching funds",
+                            "$totalCount matching plans",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -336,14 +353,30 @@ fun SchemePickerDialog(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(10.dp))
+                if (showHistoryFilter) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.FilterChip(
+                            selected = withHistoryOnly,
+                            onClick = { withHistoryOnly = true },
+                            label = { Text("With History (≥12 pts)", style = MaterialTheme.typography.labelSmall) }
+                        )
+                        androidx.compose.material3.FilterChip(
+                            selected = !withHistoryOnly,
+                            onClick = { withHistoryOnly = false },
+                            label = { Text("All Plans", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 380.dp),
+                        .heightIn(max = 360.dp),
                     contentPadding = PaddingValues(vertical = 2.dp)
                 ) {
                     items(results, key = { it.schemeCode }) { scheme ->
+                        val pts = navCounts[scheme.schemeCode] ?: 0
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -353,23 +386,42 @@ fun SchemePickerDialog(
                                 }
                                 .padding(vertical = 9.dp, horizontal = 4.dp)
                         ) {
-                            Text(
-                                scheme.schemeName,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    scheme.schemeName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (navCounts.isNotEmpty()) {
+                                    Spacer(Modifier.width(6.dp))
+                                    TagBadge(
+                                        text = "$pts pts",
+                                        containerColor = if (pts >= 12) gainColor().copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (pts >= 12) gainColor() else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(2.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    "#${scheme.schemeCode} · ${scheme.plan} · ${scheme.optionType}",
+                                    "#${scheme.schemeCode} · ${scheme.plan} · ${scheme.shortCategory}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 scheme.latestNav?.let {
+                                    Spacer(Modifier.width(6.dp))
                                     Text(
                                         FinanceMath.formatNav(it),
                                         style = MaterialTheme.typography.labelMedium,

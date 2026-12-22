@@ -89,12 +89,12 @@ fun ExploreScreen(
     var totalCount by remember { mutableIntStateOf(0) }
     var isCountLoaded by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
-    var categories by remember { mutableStateOf<List<String>>(emptyList()) }
+    var sebiCategories by remember { mutableStateOf<List<com.pankajanand.historicalmf.domain.SebiCategoryInfo>>(emptyList()) }
     var amcs by remember { mutableStateOf<List<String>>(emptyList()) }
     var showFilterSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(dataVersion) {
-        categories = repository.getDistinctCategories()
+        sebiCategories = repository.getDistinctSebiCategories()
         amcs = repository.getDistinctAmcs()
     }
 
@@ -229,17 +229,25 @@ fun ExploreScreen(
                                 label = { Text(opt) }
                             )
                         }
+                        filter.sebiGroup?.let { grp ->
+                            if (filter.category == "All") {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { filter = filter.copy(sebiGroup = null) },
+                                    label = { Text(grp.label, maxLines = 1) },
+                                    trailingIcon = {
+                                        Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    }
+                                )
+                            }
+                        }
                         if (filter.category != "All") {
                             FilterChip(
                                 selected = true,
                                 onClick = { filter = filter.copy(category = "All") },
                                 label = {
                                     Text(
-                                        filter.category
-                                            .replace("Open Ended Schemes", "")
-                                            .replace("(", "")
-                                            .replace(")", "")
-                                            .trim(),
+                                        filter.category,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -449,8 +457,31 @@ fun ExploreScreen(
                     }
                 }
 
-                if (categories.isNotEmpty()) {
-                    Text("Category (${categories.size})", style = MaterialTheme.typography.titleSmall)
+                Text("SEBI Group", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = filter.sebiGroup == null,
+                        onClick = { filter = filter.copy(sebiGroup = null, category = "All") },
+                        label = { Text("All Groups") }
+                    )
+                    com.pankajanand.historicalmf.domain.SebiCategories.preferredGroupOrder.forEach { grp ->
+                        FilterChip(
+                            selected = filter.sebiGroup == grp,
+                            onClick = { filter = filter.copy(sebiGroup = grp, category = "All") },
+                            label = { Text(grp.label) }
+                        )
+                    }
+                }
+
+                val shownSebiCats = remember(sebiCategories, filter.sebiGroup) {
+                    if (filter.sebiGroup == null) sebiCategories
+                    else sebiCategories.filter { it.group == filter.sebiGroup }
+                }
+                if (shownSebiCats.isNotEmpty()) {
+                    Text("SEBI Category (${shownSebiCats.size})", style = MaterialTheme.typography.titleSmall)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -460,16 +491,11 @@ fun ExploreScreen(
                             onClick = { filter = filter.copy(category = "All") },
                             label = { Text("All Categories") }
                         )
-                        categories.forEach { cat ->
-                            val short = cat
-                                .replace("Open Ended Schemes", "")
-                                .replace("(", "")
-                                .replace(")", "")
-                                .trim()
+                        shownSebiCats.forEach { info ->
                             FilterChip(
-                                selected = filter.category == cat,
-                                onClick = { filter = filter.copy(category = cat) },
-                                label = { Text(short) }
+                                selected = filter.category == info.name,
+                                onClick = { filter = filter.copy(category = info.name, sebiGroup = info.group) },
+                                label = { Text(info.name) }
                             )
                         }
                     }

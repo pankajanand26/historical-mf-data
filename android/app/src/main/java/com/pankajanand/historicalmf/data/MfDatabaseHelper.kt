@@ -300,9 +300,20 @@ class MfDatabaseHelper(private val context: Context) :
             whereClauses.add("s.option_type = ?")
             args.add(filter.optionType)
         }
-        if (filter.category != "All") {
-            whereClauses.add("s.category = ?")
-            args.add(filter.category)
+        if (filter.sebiGroup != null || filter.category != "All") {
+            val allRaw = getDistinctCategories()
+            val matched = com.pankajanand.historicalmf.domain.SebiCategories.matchingRawCategories(
+                allRawCategories = allRaw,
+                sebiCategoryName = filter.category,
+                sebiGroup = filter.sebiGroup
+            )
+            if (matched.isEmpty()) {
+                whereClauses.add("1 = 0")
+            } else {
+                val placeholders = matched.joinToString(",") { "?" }
+                whereClauses.add("s.category IN ($placeholders)")
+                args.addAll(matched)
+            }
         }
         if (filter.amc != "All") {
             whereClauses.add("s.amc = ?")
@@ -884,6 +895,84 @@ class MfDatabaseHelper(private val context: Context) :
             LIMIT $limit
         """.trimIndent()
         return db.rawQuery(sql, args.toTypedArray()).use { cursor ->
+            val list = mutableListOf<Scheme>()
+            while (cursor.moveToNext()) list.add(readScheme(cursor))
+            list
+        }
+    }
+
+    fun getNavCountsByScheme(): Map<Int, Int> {
+        val db = readableDatabase
+        val map = HashMap<Int, Int>()
+        db.rawQuery("SELECT scheme_code, COUNT(*) FROM nav_data GROUP BY scheme_code", null).use { c ->
+            while (c.moveToNext()) {
+                map[c.getInt(0)] = c.getInt(1)
+            }
+        }
+        return map
+    }
+
+    fun getAllSchemesFiltered(
+        planFilter: String = "All",
+        optionFilter: String = "All"
+    ): List<Scheme> {
+        val db = readableDatabase
+        val whereClauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (planFilter != "All") {
+            whereClauses.add("s.plan = ?")
+            args.add(planFilter)
+        }
+        if (optionFilter != "All") {
+            whereClauses.add("s.option_type = ?")
+            args.add(optionFilter)
+        }
+        val whereSql = if (whereClauses.isNotEmpty()) "WHERE " + whereClauses.joinToString(" AND ") else ""
+        val sql = """
+            SELECT s.scheme_code, s.scheme_name, s.amc, s.category, s.plan, s.option_type,
+                   s.isin_payout, s.isin_reinvestment, s.latest_nav, s.latest_date, s.prev_nav,
+                   CASE WHEN w.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_watch,
+                   CASE WHEN c.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_comp
+            FROM scheme_data s
+            LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
+            LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
+            $whereSql
+            ORDER BY s.scheme_name ASC
+        """.trimIndent()
+        return db.rawQuery(sql, args.toTypedArray()).use { cursor ->
+            val list = mutableListOf<Scheme>()
+            while (cursor.moveToNext()) list.add(readScheme(cursor))
+            list
+        }
+    }
+
+    fun getSchemesWithMinHistoryInCategories(
+        rawCategories: List<String>,
+        optionType: String,
+        plan: String,
+        minPoints: Int = 5,
+        limit: Int = 200
+    ): List<Scheme> {
+        if (rawCategories.isEmpty()) return emptyList()
+        val db = readableDatabase
+        val placeholders = rawCategories.joinToString(",") { "?" }
+        val sql = """
+            SELECT s.scheme_code, s.scheme_name, s.amc, s.category, s.plan, s.option_type,
+                   s.isin_payout, s.isin_reinvestment, s.latest_nav, s.latest_date, s.prev_nav,
+                   CASE WHEN w.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_watch,
+                   CASE WHEN c.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_comp
+            FROM scheme_data s
+            INNER JOIN (
+                SELECT scheme_code, COUNT(*) AS cnt FROM nav_data GROUP BY scheme_code HAVING cnt >= $minPoints
+            ) nc ON nc.scheme_code = s.scheme_code
+            LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
+            LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
+            WHERE s.category IN ($placeholders) AND s.option_type = ? AND s.plan = ?
+            ORDER BY nc.cnt DESC
+            LIMIT $limit
+        """.trimIndent()
+        val args = (rawCategories + listOf(optionType, plan)).toTypedArray()
+        return db.rawQuery(sql, args).use { cursor ->
             val list = mutableListOf<Scheme>()
             while (cursor.moveToNext()) list.add(readScheme(cursor))
             list

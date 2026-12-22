@@ -121,7 +121,7 @@ class MfRepository(private val context: Context) {
     }
 
     private fun getOrComputeFuzzyMatches(filter: SchemeFilter): List<Scheme> {
-        val key = "${filter.query.trim().lowercase()}|${filter.plan}|${filter.optionType}|${filter.category}|${filter.amc}|${filter.sort.name}"
+        val key = "${filter.query.trim().lowercase()}|${filter.plan}|${filter.optionType}|${filter.sebiGroup?.name ?: "ALL"}|${filter.category}|${filter.amc}|${filter.sort.name}"
         if (key == cachedFilterKey && cachedCatalogForSearch != null) {
             return cachedFuzzyResults
         }
@@ -131,7 +131,8 @@ class MfRepository(private val context: Context) {
         val prefiltered = catalog.filter { s ->
             (filter.plan == "All" || s.plan == filter.plan) &&
                 (filter.optionType == "All" || s.optionType == filter.optionType) &&
-                (filter.category == "All" || s.category == filter.category) &&
+                (filter.sebiGroup == null || s.sebiGroup == filter.sebiGroup) &&
+                (filter.category == "All" || s.shortCategory == filter.category) &&
                 (filter.amc == "All" || s.amc == filter.amc)
         }
         val ranked = com.pankajanand.historicalmf.domain.FuzzySearch.filterAndRank(prefiltered, filter.query, filter.sort)
@@ -243,12 +244,18 @@ class MfRepository(private val context: Context) {
         schemeHistory: List<NavPoint>
     ): Pair<com.pankajanand.historicalmf.domain.CategoryPeerRanking?, List<List<NavPoint>>> = withContext(Dispatchers.IO) {
         if (scheme.category.isBlank() || schemeHistory.size < 2) return@withContext (null to emptyList())
-        val peers = dbHelper.getSchemesWithMinHistoryInCategory(
-            category = scheme.category,
+        val sebiInfo = com.pankajanand.historicalmf.domain.SebiCategories.classify(scheme.category)
+        val matchedRaw = com.pankajanand.historicalmf.domain.SebiCategories.matchingRawCategories(
+            allRawCategories = dbHelper.getDistinctCategories(),
+            sebiCategoryName = sebiInfo.name,
+            sebiGroup = sebiInfo.group
+        )
+        val peers = dbHelper.getSchemesWithMinHistoryInCategories(
+            rawCategories = matchedRaw.ifEmpty { listOf(scheme.category) },
             optionType = scheme.optionType,
             plan = scheme.plan,
             minPoints = 5,
-            limit = 60
+            limit = 120
         )
         if (peers.size < 2) return@withContext (null to emptyList())
 
@@ -274,7 +281,7 @@ class MfRepository(private val context: Context) {
         val (r5, t5, p5) = FinanceMath.computeRankAndTopPercent(targetRet.fiveYearsCagr, ret5YList)
 
         val ranking = com.pankajanand.historicalmf.domain.CategoryPeerRanking(
-            categoryLabel = scheme.shortCategory,
+            categoryLabel = sebiInfo.name,
             optionType = "${scheme.plan} · ${scheme.optionType}",
             totalPeers = peerHistories.size + 1,
             rank1Y = r1,
@@ -293,29 +300,59 @@ class MfRepository(private val context: Context) {
         ranking to peerHistories
     }
 
+    suspend fun getNavCountsByScheme(): Map<Int, Int> =
+        withContext(Dispatchers.IO) { dbHelper.getNavCountsByScheme() }
+
+    suspend fun getDistinctSebiCategories(): List<com.pankajanand.historicalmf.domain.SebiCategoryInfo> =
+        withContext(Dispatchers.IO) {
+            val raw = dbHelper.getDistinctCategories()
+            val groupOrder = com.pankajanand.historicalmf.domain.SebiCategories.preferredGroupOrder
+            raw.map { com.pankajanand.historicalmf.domain.SebiCategories.classify(it) }
+                .distinctBy { it.group to it.name }
+                .sortedWith(compareBy({ groupOrder.indexOf(it.group).let { i -> if (i < 0) 99 else i } }, { it.name }))
+        }
+
     /**
-     * Computes freefincal screener metrics & rankings for every normalized category that has
-     * sufficient historical NAVs in SQLite. Benchmarks default to AMFI index-fund proxies per
-     * category and can be overridden per category via [benchmarkOverrides].
+     * Loads official SEBI categories with ZERO hidden schemes:
+     * - Every scheme in each matching SEBI category is accounted for in [totalPlansInCategory]
+     * - Schemes with >= 12 NAV points get full freefincal analysis (consistency, 90d Ulcer Score, capture ratios)
+     * - Remaining schemes are preserved in [unrankedSchemes] so users always see the complete SEBI category list
      */
     suspend fun computeFreefincalCategoryRankings(
         window: com.pankajanand.historicalmf.domain.RollingWindow = com.pankajanand.historicalmf.domain.RollingWindow.THREE_YEARS,
+        sebiGroupFilter: com.pankajanand.historicalmf.domain.SebiGroup? = null,
+        selectedCategoryName: String = "All",
         planFilter: String = "Direct",
         optionFilter: String = "Growth",
         benchmarkOverrides: Map<String, Int> = emptyMap(),
-        maxSchemesPerCategory: Int = 35
-    ): Map<String, List<com.pankajanand.historicalmf.domain.FreefincalCategoryRankItem>> = withContext(Dispatchers.IO) {
-        val schemes = dbHelper.getSchemesWithMinHistory(
-            minPoints = 12,
+        minHistoryPoints: Int = 12
+    ): List<com.pankajanand.historicalmf.domain.FreefincalCategoryBundle> = withContext(Dispatchers.IO) {
+        val allSchemes = dbHelper.getAllSchemesFiltered(
             planFilter = planFilter,
-            optionFilter = optionFilter,
-            limit = 600
+            optionFilter = optionFilter
         )
-        if (schemes.isEmpty()) return@withContext emptyMap()
+        if (allSchemes.isEmpty()) return@withContext emptyList()
+
+        val navCounts = dbHelper.getNavCountsByScheme()
+        val groupOrder = com.pankajanand.historicalmf.domain.SebiCategories.preferredGroupOrder
+
+        val grouped = allSchemes
+            .groupBy { com.pankajanand.historicalmf.domain.SebiCategories.classify(it.category) }
+            .filter { (info, _) ->
+                (sebiGroupFilter == null || info.group == sebiGroupFilter) &&
+                    (selectedCategoryName == "All" || info.name == selectedCategoryName)
+            }
+            .entries
+            .sortedWith(
+                compareBy(
+                    { groupOrder.indexOf(it.key.group).let { i -> if (i < 0) 99 else i } },
+                    { it.key.name }
+                )
+            )
 
         val histCache = HashMap<Int, List<NavPoint>>()
         val schemeCache = HashMap<Int, Scheme>()
-        for (s in schemes) schemeCache[s.schemeCode] = s
+        for (s in allSchemes) schemeCache[s.schemeCode] = s
 
         fun loadScheme(code: Int): Scheme? {
             schemeCache[code]?.let { return it }
@@ -327,41 +364,42 @@ class MfRepository(private val context: Context) {
             return dbHelper.getNavHistory(code).also { histCache[code] = it }
         }
 
-        val grouped = schemes.groupBy { FinanceMath.normalizeCategoryName(it.category) }
-        val output = LinkedHashMap<String, List<com.pankajanand.historicalmf.domain.FreefincalCategoryRankItem>>()
+        val bundles = ArrayList<com.pankajanand.historicalmf.domain.FreefincalCategoryBundle>(grouped.size)
+        for ((sebiInfo, catSchemes) in grouped) {
+            val withHistory = catSchemes.filter { (navCounts[it.schemeCode] ?: 0) >= minHistoryPoints }
+            val unranked = catSchemes
+                .filter { (navCounts[it.schemeCode] ?: 0) < minHistoryPoints }
+                .map { it to (navCounts[it.schemeCode] ?: 0) }
+                .sortedBy { it.first.schemeName }
 
-        for ((normCat, catSchemes) in grouped.entries.sortedBy { it.key }) {
-            val defaultBenchCode = benchmarkOverrides[normCat]
-                ?: FinanceMath.defaultBenchmarkCodeForCategory(normCat, planFilter)
-            val benchScheme = loadScheme(defaultBenchCode)?.takeIf { loadHist(it.schemeCode).size >= 12 }
-                ?: loadScheme(120716)?.takeIf { loadHist(it.schemeCode).size >= 12 }
-                ?: loadScheme(100822)?.takeIf { loadHist(it.schemeCode).size >= 12 }
-                ?: catSchemes.firstOrNull { loadHist(it.schemeCode).size >= 12 }
-                ?: continue
-            val benchHist = loadHist(benchScheme.schemeCode)
-            if (benchHist.size < 12) continue
+            val defaultBenchCode = benchmarkOverrides[sebiInfo.name]
+                ?: com.pankajanand.historicalmf.domain.SebiCategories.defaultBenchmarkCodeFor(sebiInfo, planFilter)
+            val benchScheme = loadScheme(defaultBenchCode)?.takeIf { (navCounts[it.schemeCode] ?: 0) >= minHistoryPoints }
+                ?: loadScheme(120716)?.takeIf { (navCounts[it.schemeCode] ?: 0) >= minHistoryPoints }
+                ?: loadScheme(100822)?.takeIf { (navCounts[it.schemeCode] ?: 0) >= minHistoryPoints }
+                ?: withHistory.maxByOrNull { navCounts[it.schemeCode] ?: 0 }
 
-            val items = ArrayList<com.pankajanand.historicalmf.domain.FreefincalCategoryRankItem>()
-            for (s in catSchemes.take(maxSchemesPerCategory)) {
-                val hist = loadHist(s.schemeCode)
-                if (hist.size < 12) continue
-                val cons = FinanceMath.calculateFreefincalRollingConsistency(hist, benchHist, window)
-                val cap = FinanceMath.calculateFreefincalCapture(
-                    fundCode = s.schemeCode,
-                    fundName = s.schemeName,
-                    fundHistory = hist,
-                    benchmarkCode = benchScheme.schemeCode,
-                    benchmarkName = benchScheme.schemeName,
-                    benchmarkHistory = benchHist,
-                    periodLabel = "MAX",
-                    periodMonths = null
-                )
-                val ulcerScore = FinanceMath.calculateFreefincalUlcerScore(hist, benchHist, periodMonths = null)
-                val risk = FinanceMath.calculateRiskMetrics(hist)
-                items.add(
+            val rankedItems = if (benchScheme != null && withHistory.isNotEmpty()) {
+                val benchHist = loadHist(benchScheme.schemeCode)
+                withHistory.mapNotNull { s ->
+                    val hist = loadHist(s.schemeCode)
+                    if (hist.size < minHistoryPoints) return@mapNotNull null
+                    val cons = FinanceMath.calculateFreefincalRollingConsistency(hist, benchHist, window)
+                    val cap = FinanceMath.calculateFreefincalCapture(
+                        fundCode = s.schemeCode,
+                        fundName = s.schemeName,
+                        fundHistory = hist,
+                        benchmarkCode = benchScheme.schemeCode,
+                        benchmarkName = benchScheme.schemeName,
+                        benchmarkHistory = benchHist,
+                        periodLabel = "MAX",
+                        periodMonths = null
+                    )
+                    val ulcerScore = FinanceMath.calculateFreefincalUlcerScore(hist, benchHist, periodMonths = null)
+                    val risk = FinanceMath.calculateRiskMetrics(hist)
                     com.pankajanand.historicalmf.domain.FreefincalCategoryRankItem(
                         scheme = s,
-                        normalizedCategory = normCat,
+                        normalizedCategory = sebiInfo.name,
                         benchmarkCode = benchScheme.schemeCode,
                         benchmarkName = benchScheme.schemeName,
                         dataPoints = hist.size,
@@ -373,13 +411,21 @@ class MfRepository(private val context: Context) {
                         ulcerIndex = risk.ulcerIndex,
                         maxDrawdown = risk.maxDrawdown
                     )
+                }
+            } else emptyList()
+
+            bundles.add(
+                com.pankajanand.historicalmf.domain.FreefincalCategoryBundle(
+                    info = sebiInfo,
+                    benchmarkCode = benchScheme?.schemeCode ?: defaultBenchCode,
+                    benchmarkName = benchScheme?.schemeName ?: "Default Benchmark",
+                    totalPlansInCategory = catSchemes.size,
+                    rankedItems = rankedItems,
+                    unrankedSchemes = unranked
                 )
-            }
-            if (items.isNotEmpty()) {
-                output[normCat] = items
-            }
+            )
         }
-        output
+        bundles
     }
 
     suspend fun getNavOnOrAfterDate(schemeCode: Int, date: LocalDate): Pair<LocalDate, Double>? =

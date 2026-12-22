@@ -32,15 +32,14 @@ data class Scheme(
             return curr - prev
         }
 
+    val sebiInfo: SebiCategoryInfo
+        get() = SebiCategories.classify(category)
+
+    val sebiGroup: SebiGroup
+        get() = sebiInfo.group
+
     val shortCategory: String
-        get() = category
-            .replace("Open Ended Schemes", "")
-            .replace("Close Ended Schemes", "Close Ended")
-            .replace("Interval Fund Schemes", "Interval")
-            .replace("(", "")
-            .replace(")", "")
-            .trim()
-            .ifBlank { "Other" }
+        get() = sebiInfo.name
 
     val shortAmc: String
         get() = amc.replace("Mutual Fund", "").trim().ifBlank { "Other AMC" }
@@ -74,12 +73,13 @@ data class SchemeFilter(
     val query: String = "",
     val plan: String = "All",
     val optionType: String = "All",
-    val category: String = "All",
+    val sebiGroup: SebiGroup? = null,
+    val category: String = "All", // Official SEBI category name
     val amc: String = "All",
     val sort: SortOption = SortOption.NAME_ASC
 ) {
     val activeFilterCount: Int
-        get() = listOf(plan != "All", optionType != "All", category != "All", amc != "All").count { it }
+        get() = listOf(plan != "All", optionType != "All", sebiGroup != null, category != "All", amc != "All").count { it }
 }
 
 data class ReturnsSummary(
@@ -188,6 +188,16 @@ data class FreefincalCategoryRankItem(
     val ulcerScore: FreefincalUlcerScoreResult?,
     val ulcerIndex: Double?,
     val maxDrawdown: Double?
+)
+
+/** Full contents of one SEBI category: ranked funds (with history) + unranked plans (needs sync). */
+data class FreefincalCategoryBundle(
+    val info: SebiCategoryInfo,
+    val benchmarkCode: Int,
+    val benchmarkName: String,
+    val totalPlansInCategory: Int,
+    val rankedItems: List<FreefincalCategoryRankItem>,
+    val unrankedSchemes: List<Pair<Scheme, Int>> // (scheme, navPointCount)
 )
 
 data class DrawdownPoint(

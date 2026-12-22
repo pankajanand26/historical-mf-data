@@ -330,5 +330,19 @@ class FinanceMathTest {
         assertEquals(147622, FinanceMath.defaultBenchmarkCodeForCategory("Mid Cap Fund", "Direct Plan"))
         assertEquals(120716, FinanceMath.defaultBenchmarkCodeForCategory("Flexi Cap Fund", "Direct Plan"))
         assertEquals(100822, FinanceMath.defaultBenchmarkCodeForCategory("Flexi Cap Fund", "Regular Plan"))
+
+        // Official SEBI 2026 taxonomy coverage
+        assertEquals(com.pankajanand.historicalmf.domain.SebiGroup.DEBT, com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Income/Debt Oriented Schemes - Sectoral Fund )").group)
+        assertEquals("Sectoral Debt Fund", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Income/Debt Oriented Schemes - Sectoral Fund )").name)
+        assertEquals("Low Duration Fund", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Income/Debt Oriented Schemes - Ultra Short to Short Term Fund )").name)
+        assertEquals("Dynamic Bond Fund", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Income/Debt Oriented Schemes - Dynamic Term Fund )").name)
+        assertEquals("Dynamic Asset Allocation / Balanced Advantage", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Hybrid Schemes - Balanced Advantage Fund/ Dynamic Asset Allocation )").name)
+        assertEquals("Dynamic Asset Allocation / Balanced Advantage", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Hybrid Scheme - Dynamic Asset Allocation or Balanced Advantage )").name)
+        assertEquals("Sectoral / Thematic", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Equity Schemes - Thematic Fund )").name)
+        assertEquals("Sectoral / Thematic", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Equity Schemes - Sectoral Fund )").name)
+        assertEquals("Index Funds", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Other Scheme - Index Funds )").name)
+        assertEquals("Index Funds", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Index Funds - Equity Funds )").name)
+        assertEquals(com.pankajanand.historicalmf.domain.SebiGroup.LIFE_CYCLE, com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Life Cycle Funds - Life Cycle Fund with Maturity of 15 Years )").group)
+        assertEquals("Children's Fund", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Children\u00E2\u20AC\u2122s Fund - Childrens' Fund )").name)
     }
 }

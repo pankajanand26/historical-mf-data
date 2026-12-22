@@ -467,60 +467,19 @@ object FinanceMath {
     }
 
     /**
-     * Normalizes raw AMFI category strings so singular/plural variants merge cleanly
-     * (e.g., "Equity Scheme - Large Cap Fund" & "Equity Schemes - Large Cap Fund" -> "Large Cap Fund").
+     * Delegates to [SebiCategories] so official SEBI categories are the single source of truth.
      */
-    fun normalizeCategoryName(rawCategory: String): String {
-        val stripped = rawCategory
-            .replace("Open Ended Schemes", "", ignoreCase = true)
-            .replace("Close Ended Schemes", "Close Ended", ignoreCase = true)
-            .replace("Interval Fund Schemes", "Interval", ignoreCase = true)
-            .replace("(", "")
-            .replace(")", "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        if (stripped.isBlank()) return "Other"
-
-        val afterDash = stripped
-            .replace(Regex("^(Equity|Debt|Hybrid|Other|Income/Debt Oriented|Solution Oriented)\\s+Schemes?\\s*-\\s*", RegexOption.IGNORE_CASE), "")
-            .trim()
-
-        val lower = afterDash.lowercase(java.util.Locale.ENGLISH)
-        return when {
-            lower.contains("elss") -> "ELSS"
-            lower.contains("flexi cap") -> "Flexi Cap Fund"
-            lower.contains("multi cap") -> "Multi Cap Fund"
-            lower.contains("large & mid") || lower.contains("large and mid") -> "Large & Mid Cap Fund"
-            lower.contains("large cap") -> "Large Cap Fund"
-            lower.contains("mid cap") -> "Mid Cap Fund"
-            lower.contains("small cap") -> "Small Cap Fund"
-            lower.contains("balanced advantage") || lower.contains("dynamic asset allocation") -> "Balanced Advantage"
-            lower.contains("aggressive hybrid") -> "Aggressive Hybrid"
-            lower.contains("conservative hybrid") -> "Conservative Hybrid"
-            lower.contains("banking and psu") || lower.contains("banking & psu") -> "Banking & PSU Debt"
-            lower.contains("corporate bond") -> "Corporate Bond Fund"
-            lower.contains("liquid") -> "Liquid Fund"
-            lower.contains("index fund") -> "Index Funds"
-            afterDash.isNotBlank() -> afterDash
-            else -> stripped
-        }
-    }
+    fun normalizeCategoryName(rawCategory: String): String =
+        SebiCategories.classify(rawCategory).name
 
     /**
      * Smart default benchmark scheme code (AMFI index-fund proxy, user-overridable in UI).
-     * Mid/Small Cap default to Nifty Midcap 150 Index (147622); Debt/Liquid to SBI Liquid (119800);
-     * Large/Large & Mid/Flexi/ELSS/Hybrid default to UTI Nifty 50 Index (120716 Direct / 100822 Regular).
      */
-    fun defaultBenchmarkCodeForCategory(normalizedCategory: String, plan: String): Int {
-        val lower = normalizedCategory.lowercase(java.util.Locale.ENGLISH)
-        return when {
-            lower.contains("liquid") || lower.contains("corporate bond") || lower.contains("banking") || lower.contains("debt") || lower.contains("gilt") -> 119800
-            lower.contains("large & mid") || lower.contains("large and mid") -> if (plan.contains("Regular", ignoreCase = true)) 100822 else 120716
-            lower.contains("mid cap") || lower.contains("small cap") -> 147622
-            plan.contains("Regular", ignoreCase = true) -> 100822
-            else -> 120716
-        }
-    }
+    fun defaultBenchmarkCodeForCategory(normalizedCategory: String, plan: String): Int =
+        SebiCategories.defaultBenchmarkCodeFor(
+            SebiCategories.classify(normalizedCategory),
+            plan
+        )
 
     fun sortFreefincalRankings(
         items: List<FreefincalCategoryRankItem>,

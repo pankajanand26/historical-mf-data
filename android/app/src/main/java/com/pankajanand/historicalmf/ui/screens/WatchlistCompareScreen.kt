@@ -23,7 +23,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -52,13 +55,16 @@ import com.pankajanand.historicalmf.data.MfRepository
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.FreefincalCaptureResult
 import com.pankajanand.historicalmf.domain.FreefincalConsistencyResult
+import com.pankajanand.historicalmf.domain.FreefincalUlcerScoreResult
 import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.ReturnsSummary
 import com.pankajanand.historicalmf.domain.RiskMetrics
 import com.pankajanand.historicalmf.domain.RollingWindow
 import com.pankajanand.historicalmf.domain.Scheme
+import com.pankajanand.historicalmf.domain.SebiCategories
 import com.pankajanand.historicalmf.domain.TimeRange
 import com.pankajanand.historicalmf.ui.components.CleanCard
+import com.pankajanand.historicalmf.ui.components.MultiRollingCompareChart
 import com.pankajanand.historicalmf.ui.components.NormalizedCompareChart
 import com.pankajanand.historicalmf.ui.components.RangeSelectorRow
 import com.pankajanand.historicalmf.ui.components.SchemeDenseRow
@@ -72,26 +78,31 @@ private data class CompareFundAnalytics(
     val scheme: Scheme,
     val history: List<NavPoint>,
     val returns: ReturnsSummary,
-    val risk: RiskMetrics
+    val rangeRisk: RiskMetrics
 )
 
 @Composable
 fun WatchlistCompareScreen(
     repository: MfRepository,
     onOpenScheme: (Int) -> Unit,
+    onGoToSync: () -> Unit = {},
     onShowMessage: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val dataVersion by repository.dataVersion.collectAsState()
+    val riskFreeRate by repository.riskFreeRate.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var watchlist by remember { mutableStateOf<List<Scheme>>(emptyList()) }
     var compareList by remember { mutableStateOf<List<Scheme>>(emptyList()) }
-    var compareAnalytics by remember { mutableStateOf<List<CompareFundAnalytics>>(emptyList()) }
+    var rawHistories by remember { mutableStateOf<Map<Int, List<NavPoint>>>(emptyMap()) }
     var compareRange by remember { mutableStateOf(TimeRange.THREE_YEARS) }
+    var alignCommonPeriod by remember { mutableStateOf(true) }
+    var rollingCompareWindow by remember { mutableStateOf(RollingWindow.THREE_YEARS) }
     var captureRange by remember { mutableStateOf(TimeRange.MAX) }
     var showAddComparePicker by remember { mutableStateOf(false) }
 
+    var manualBenchmarkSelected by remember { mutableStateOf(false) }
     var benchmarkCode by remember { mutableStateOf(120716) }
     var benchmarkScheme by remember { mutableStateOf<Scheme?>(null) }
     var benchmarkHistory by remember { mutableStateOf<List<NavPoint>>(emptyList()) }
@@ -99,21 +110,75 @@ fun WatchlistCompareScreen(
 
     LaunchedEffect(dataVersion) {
         watchlist = repository.getWatchlistSchemes()
-        compareList = repository.getCompareSchemes()
-        compareAnalytics = compareList.map { s ->
-            val hist = repository.getNavHistory(s.schemeCode)
-            CompareFundAnalytics(
-                scheme = s,
-                history = hist,
-                returns = FinanceMath.calculateReturnsSummary(hist),
-                risk = FinanceMath.calculateRiskMetrics(hist)
-            )
+        val comp = repository.getCompareSchemes()
+        compareList = comp
+        val map = LinkedHashMap<Int, List<NavPoint>>(comp.size)
+        for (s in comp) {
+            map[s.schemeCode] = repository.getNavHistory(s.schemeCode)
+        }
+        rawHistories = map
+
+        if (!manualBenchmarkSelected && comp.isNotEmpty()) {
+            val allMidOrSmall = comp.all { it.shortCategory == "Mid Cap Fund" || it.shortCategory == "Small Cap Fund" }
+            val allRegular = comp.all { it.plan.contains("Regular", ignoreCase = true) }
+            benchmarkCode = when {
+                allMidOrSmall -> 147622
+                allRegular -> 100822
+                else -> SebiCategories.defaultBenchmarkCodeFor(comp.first().sebiInfo, comp.first().plan)
+            }
         }
     }
 
     LaunchedEffect(benchmarkCode, dataVersion) {
         benchmarkScheme = repository.getSchemeByCode(benchmarkCode)
         benchmarkHistory = repository.getNavHistory(benchmarkCode)
+    }
+
+    val compareAnalytics = remember(compareList, rawHistories, compareRange, riskFreeRate) {
+        compareList.map { s ->
+            val hist = rawHistories[s.schemeCode].orEmpty()
+            val rangeHist = FinanceMath.filterByRange(hist, compareRange)
+            CompareFundAnalytics(
+                scheme = s,
+                history = hist,
+                returns = FinanceMath.calculateReturnsSummary(hist),
+                rangeRisk = FinanceMath.calculateRiskMetrics(rangeHist, riskFreeRate)
+            )
+        }
+    }
+
+    val lowHistoryFunds = remember(compareAnalytics) {
+        compareAnalytics.filter { it.history.size < 6 }
+    }
+
+    // Common overlapping window calculation for apples-to-apples Base-100 comparison
+    val (normalizedSeries, commonOverlapDates) = remember(compareAnalytics, compareRange, alignCommonPeriod) {
+        val ranged = compareAnalytics
+            .filter { it.history.size >= 2 }
+            .map { item -> item.scheme.schemeName to FinanceMath.filterByRange(item.history, compareRange) }
+            .filter { it.second.size >= 2 }
+
+        if (ranged.isEmpty()) {
+            emptyList<Pair<String, List<Pair<java.time.LocalDate, Double>>>>() to null
+        } else if (alignCommonPeriod && ranged.size >= 2) {
+            val commonStart = ranged.maxOf { it.second.first().date }
+            val commonEnd = ranged.minOf { it.second.last().date }
+            if (commonEnd.isAfter(commonStart)) {
+                val aligned = ranged.mapNotNull { (name, pts) ->
+                    val sliced = pts.filter { !it.date.isBefore(commonStart) && !it.date.isAfter(commonEnd) }
+                    if (sliced.size >= 2) name to FinanceMath.normalizeSeriesTo100(sliced) else null
+                }
+                if (aligned.size >= 2) {
+                    aligned to (commonStart to commonEnd)
+                } else {
+                    ranged.map { (name, pts) -> name to FinanceMath.normalizeSeriesTo100(pts) } to null
+                }
+            } else {
+                ranged.map { (name, pts) -> name to FinanceMath.normalizeSeriesTo100(pts) } to null
+            }
+        } else {
+            ranged.map { (name, pts) -> name to FinanceMath.normalizeSeriesTo100(pts) } to null
+        }
     }
 
     Column(
@@ -161,27 +226,51 @@ fun WatchlistCompareScreen(
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 16.dp)
-                ) {
-                    items(watchlist, key = { it.schemeCode }) { scheme ->
-                        SchemeDenseRow(
-                            scheme = scheme,
-                            onClick = { onOpenScheme(scheme.schemeCode) },
-                            onToggleWatchlist = {
-                                scope.launch {
-                                    repository.toggleWatchlist(scheme.schemeCode)
-                                    onShowMessage("Removed from Watchlist")
-                                }
-                            },
-                            onToggleCompare = {
-                                scope.launch {
-                                    val (added, err) = repository.toggleCompare(scheme.schemeCode)
-                                    onShowMessage(err ?: if (added) "Added to Compare" else "Removed from Compare")
-                                }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Tap the ⇄ icon on up to 4 funds to compare side-by-side.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { selectedTab = 1 }) {
+                                Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Compare (${compareList.size}/4)", style = MaterialTheme.typography.labelMedium)
                             }
-                        )
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 16.dp)
+                    ) {
+                        items(watchlist, key = { it.schemeCode }) { scheme ->
+                            SchemeDenseRow(
+                                scheme = scheme,
+                                onClick = { onOpenScheme(scheme.schemeCode) },
+                                onToggleWatchlist = {
+                                    scope.launch {
+                                        repository.toggleWatchlist(scheme.schemeCode)
+                                        onShowMessage("Removed from Watchlist")
+                                    }
+                                },
+                                onToggleCompare = {
+                                    scope.launch {
+                                        val (added, err) = repository.toggleCompare(scheme.schemeCode)
+                                        onShowMessage(err ?: if (added) "Added to Compare" else "Removed from Compare")
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -222,6 +311,93 @@ fun WatchlistCompareScreen(
                     }
                 }
 
+                // Quick-add chips from Watchlist (funds not already in compare)
+                val addableFromWatchlist = watchlist.filter { w -> compareList.none { it.schemeCode == w.schemeCode } }
+                if (compareList.size < 4 && addableFromWatchlist.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("From Watchlist:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        addableFromWatchlist.take(6).forEach { w ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    scope.launch {
+                                        val (added, err) = repository.toggleCompare(w.schemeCode)
+                                        onShowMessage(err ?: if (added) "Added ${w.schemeName}" else "Removed")
+                                    }
+                                },
+                                label = { Text("+ ${w.schemeName.take(18)}", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+
+                if (compareAnalytics.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        compareAnalytics.forEach { a ->
+                            val pts = a.history.size
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text(
+                                            a.scheme.schemeName.take(20),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            "$pts pts · ${a.scheme.shortCategory}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (pts >= 12) MaterialTheme.colorScheme.onSurfaceVariant else lossColor()
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { scope.launch { repository.toggleCompare(a.scheme.schemeCode) } },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (lowHistoryFunds.isNotEmpty()) {
+                    Surface(
+                        onClick = onGoToSync,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "${lowHistoryFunds.joinToString(", ") { it.scheme.schemeName.take(22) }} ${if (lowHistoryFunds.size == 1) "has" else "have"} fewer than 6 NAV points locally. Tap to sync funds.db.tar.gz for full comparison charts.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
+
                 if (compareAnalytics.isEmpty()) {
                     CleanCard {
                         Column(
@@ -231,31 +407,41 @@ fun WatchlistCompareScreen(
                             Text("Compare up to 4 funds", style = MaterialTheme.typography.titleMedium)
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "View Base-100 normalized growth curves, trailing returns, CAGR, volatility, and max drawdown side by side.",
+                                "View aligned Base-100 normalized growth curves, rolling returns, freefincal Capture Ratios & Ulcer Score, risk ratios, and max drawdown side-by-side.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 } else {
+                    // 1. Normalized Growth (Common Period aligned Base 100)
                     CleanCard {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text("Normalized Growth (Base 100)", style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.height(10.dp))
-                            val normalized = remember(compareAnalytics, compareRange) {
-                                compareAnalytics.map { item ->
-                                    val filtered = FinanceMath.filterByRange(item.history, compareRange)
-                                    item.scheme.schemeName to FinanceMath.normalizeSeriesTo100(filtered)
-                                }
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Normalized Growth (Base 100)", style = MaterialTheme.typography.titleMedium)
+                                FilterChip(
+                                    selected = alignCommonPeriod,
+                                    onClick = { alignCommonPeriod = !alignCommonPeriod },
+                                    label = { Text(if (alignCommonPeriod) "Common Dates" else "Individual", style = MaterialTheme.typography.labelSmall) }
+                                )
                             }
-                            NormalizedCompareChart(seriesList = normalized)
-                            Spacer(Modifier.height(10.dp))
+                            commonOverlapDates?.let { (start, end) ->
+                                Text(
+                                    "Aligned overlapping window: $start → $end (all funds start at 100)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            NormalizedCompareChart(seriesList = normalizedSeries)
                             RangeSelectorRow(selected = compareRange, onSelect = { compareRange = it })
                         }
                     }
 
-                    // Rolling Return Comparison Overlay Chart (1M..5Y)
-                    var rollingCompareWindow by remember { mutableStateOf(com.pankajanand.historicalmf.domain.RollingWindow.THREE_YEARS) }
+                    // 2. Rolling Return Comparison Overlay Chart (1M..5Y)
                     val rollingSeries = remember(compareAnalytics, rollingCompareWindow) {
                         compareAnalytics.mapNotNull { item ->
                             val rr = FinanceMath.calculateRollingReturns(item.history, rollingCompareWindow)
@@ -280,7 +466,7 @@ fun WatchlistCompareScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                com.pankajanand.historicalmf.domain.RollingWindow.entries.forEach { w ->
+                                RollingWindow.entries.forEach { w ->
                                     val active = w == rollingCompareWindow
                                     Surface(
                                         onClick = { rollingCompareWindow = w },
@@ -299,41 +485,11 @@ fun WatchlistCompareScreen(
                                     }
                                 }
                             }
-                            com.pankajanand.historicalmf.ui.components.MultiRollingCompareChart(seriesList = rollingSeries)
+                            MultiRollingCompareChart(seriesList = rollingSeries)
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        compareList.forEach { s ->
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        s.schemeName.take(20),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1
-                                    )
-                                    IconButton(
-                                        onClick = { scope.launch { repository.toggleCompare(s.schemeCode) } },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(15.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Freefincal Upside / Downside Capture Ratio & Consistency Comparison
+                    // 3. Freefincal Upside / Downside Capture Ratio & Consistency Comparison
                     FreefincalCaptureCompareCard(
                         compareAnalytics = compareAnalytics,
                         benchmarkScheme = benchmarkScheme,
@@ -343,20 +499,24 @@ fun WatchlistCompareScreen(
                         onPickBenchmark = { showBenchmarkPicker = true },
                         onUseFirstFund = compareAnalytics.firstOrNull()?.let { first ->
                             if (first.scheme.schemeCode != benchmarkCode) {
-                                { benchmarkCode = first.scheme.schemeCode }
+                                {
+                                    manualBenchmarkSelected = true
+                                    benchmarkCode = first.scheme.schemeCode
+                                }
                             } else null
                         }
                     )
 
+                    // 4. Side-by-Side Metrics Matrix (range- & Rf-aware risk ratios!)
                     CleanCard {
                         Column(
                             modifier = Modifier
                                 .padding(16.dp)
                                 .horizontalScroll(rememberScrollState())
                         ) {
-                            Text("Side-by-Side Metrics", style = MaterialTheme.typography.titleMedium)
+                            Text("Side-by-Side Metrics (${compareRange.label} Risk · Rf ${String.format("%.1f%%", riskFreeRate)})", style = MaterialTheme.typography.titleMedium)
                             Spacer(Modifier.height(10.dp))
-                            val labelW = 110.dp
+                            val labelW = 118.dp
                             val colW = 135.dp
 
                             Row(Modifier.padding(vertical = 4.dp)) {
@@ -387,31 +547,26 @@ fun WatchlistCompareScreen(
                             ComparePctRow("3Y CAGR", compareAnalytics.map { it.returns.threeYearsCagr }, labelW, colW)
                             ComparePctRow("5Y CAGR", compareAnalytics.map { it.returns.fiveYearsCagr }, labelW, colW)
                             ComparePctRow("MAX Return", compareAnalytics.map { it.returns.maxReturn }, labelW, colW)
-                            ComparePctRow(
-                                "1Y Roll Avg",
-                                compareAnalytics.map { FinanceMath.calculateRollingReturns(it.history, RollingWindow.ONE_YEAR)?.average },
+                            CompareRow("Sharpe (${compareRange.label})", compareAnalytics.map { it.rangeRisk.sharpeRatio?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                            CompareRow("Sortino (${compareRange.label})", compareAnalytics.map { it.rangeRisk.sortinoRatio?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                            CompareRow("Calmar (${compareRange.label})", compareAnalytics.map { it.rangeRisk.calmarRatio?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                            CompareRow("Volatility", compareAnalytics.map { it.rangeRisk.annualizedVolatility?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
+                            CompareRow("Downside Dev", compareAnalytics.map { it.rangeRisk.downsideDeviation?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
+                            CompareRow("Max Drawdown", compareAnalytics.map { it.rangeRisk.maxDrawdown?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
+                            CompareRow("Ulcer Index", compareAnalytics.map { it.rangeRisk.ulcerIndex?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                            CompareRow("SEBI Group", compareAnalytics.map { it.scheme.sebiGroup.label }, labelW, colW)
+                            CompareRow("SEBI Category", compareAnalytics.map { it.scheme.shortCategory }, labelW, colW)
+                            CompareRow("Plan / Option", compareAnalytics.map { "${it.scheme.plan} · ${it.scheme.optionType}" }, labelW, colW)
+                            CompareRow("Data Points", compareAnalytics.map { "${it.history.size}" }, labelW, colW)
+                            CompareRow(
+                                "Date Span",
+                                compareAnalytics.map {
+                                    if (it.history.isNotEmpty()) "${it.history.first().date.year}–${it.history.last().date.year}" else "—"
+                                },
                                 labelW,
                                 colW
                             )
-                            ComparePctRow(
-                                "3Y Roll Avg",
-                                compareAnalytics.map { FinanceMath.calculateRollingReturns(it.history, RollingWindow.THREE_YEARS)?.average },
-                                labelW,
-                                colW
-                            )
-                            ComparePctRow(
-                                "5Y Roll Avg",
-                                compareAnalytics.map { FinanceMath.calculateRollingReturns(it.history, RollingWindow.FIVE_YEARS)?.average },
-                                labelW,
-                                colW
-                            )
-                            CompareRow("Volatility", compareAnalytics.map { it.risk.annualizedVolatility?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
-                            CompareRow("Max Drawdown", compareAnalytics.map { it.risk.maxDrawdown?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
-                            CompareRow("Ulcer Index", compareAnalytics.map { it.risk.ulcerIndex?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
-                            CompareRow("Plan", compareAnalytics.map { it.scheme.plan }, labelW, colW)
-                            CompareRow("Option", compareAnalytics.map { it.scheme.optionType }, labelW, colW)
                             CompareRow("AMC", compareAnalytics.map { it.scheme.shortAmc }, labelW, colW)
-                            CompareRow("Category", compareAnalytics.map { it.scheme.shortCategory }, labelW, colW)
                             CompareRow("Code", compareAnalytics.map { "#${it.scheme.schemeCode}" }, labelW, colW)
                         }
                     }
@@ -424,6 +579,7 @@ fun WatchlistCompareScreen(
         SchemePickerDialog(
             title = "Add Fund to Compare",
             repository = repository,
+            showHistoryFilter = true,
             onDismiss = { showAddComparePicker = false },
             onSelect = { scheme ->
                 scope.launch {
@@ -438,14 +594,24 @@ fun WatchlistCompareScreen(
         SchemePickerDialog(
             title = "Select Benchmark Fund",
             repository = repository,
+            showHistoryFilter = true,
             onDismiss = { showBenchmarkPicker = false },
             onSelect = { chosen ->
+                manualBenchmarkSelected = true
                 benchmarkCode = chosen.schemeCode
                 showBenchmarkPicker = false
             }
         )
     }
 }
+
+private data class CompareCaptureRowData(
+    val item: CompareFundAnalytics,
+    val capture: FreefincalCaptureResult?,
+    val ulcerScore: FreefincalUlcerScoreResult?,
+    val cons3: FreefincalConsistencyResult?,
+    val cons5: FreefincalConsistencyResult?
+)
 
 @Composable
 private fun FreefincalCaptureCompareCard(
@@ -458,7 +624,7 @@ private fun FreefincalCaptureCompareCard(
     onUseFirstFund: (() -> Unit)?
 ) {
     val results = remember(compareAnalytics, benchmarkScheme, benchmarkHistory, captureRange) {
-        val b = benchmarkScheme ?: return@remember emptyList<Triple<CompareFundAnalytics, FreefincalCaptureResult?, Pair<FreefincalConsistencyResult?, FreefincalConsistencyResult?>>>()
+        val b = benchmarkScheme ?: return@remember emptyList<CompareCaptureRowData>()
         compareAnalytics.map { item ->
             val cap = if (item.history.size >= 3 && benchmarkHistory.size >= 3) {
                 FinanceMath.calculateFreefincalCapture(
@@ -472,13 +638,16 @@ private fun FreefincalCaptureCompareCard(
                     periodMonths = captureRange.months
                 )
             } else null
+            val us = if (item.history.size >= 3 && benchmarkHistory.size >= 3) {
+                FinanceMath.calculateFreefincalUlcerScore(item.history, benchmarkHistory, periodMonths = captureRange.months)
+            } else null
             val cons3 = if (item.history.size >= 3 && benchmarkHistory.size >= 3) {
                 FinanceMath.calculateFreefincalRollingConsistency(item.history, benchmarkHistory, RollingWindow.THREE_YEARS)
             } else null
             val cons5 = if (item.history.size >= 3 && benchmarkHistory.size >= 3) {
                 FinanceMath.calculateFreefincalRollingConsistency(item.history, benchmarkHistory, RollingWindow.FIVE_YEARS)
             } else null
-            Triple(item, cap, cons3 to cons5)
+            CompareCaptureRowData(item, cap, us, cons3, cons5)
         }
     }
 
@@ -549,9 +718,9 @@ private fun FreefincalCaptureCompareCard(
                 }
             }
 
-            if (results.isEmpty() || results.all { it.second == null }) {
+            if (results.isEmpty() || results.all { it.capture == null }) {
                 Text(
-                    "Need overlapping monthly NAV history with the selected benchmark. Sync funds.db.tar.gz from GitHub Releases or pick another benchmark.",
+                    "Need overlapping monthly NAV history with the selected benchmark. Sync funds.db.tar.gz from GitHub Releases or pick funds marked with history.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -561,9 +730,9 @@ private fun FreefincalCaptureCompareCard(
                 Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     Row(Modifier.padding(vertical = 4.dp)) {
                         Text("Metric (${captureRange.label})", Modifier.width(labelW), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                        results.forEach { (item, _, _) ->
+                        results.forEach { r ->
                             Text(
-                                item.scheme.schemeName,
+                                r.item.scheme.schemeName,
                                 Modifier.width(colW).padding(horizontal = 4.dp),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -573,87 +742,28 @@ private fun FreefincalCaptureCompareCard(
                         }
                     }
                     HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                    CompareRow(
-                        "Upside Cap %",
-                        results.map { it.second?.upsideCaptureRatioPct?.let { v -> String.format("%.1f%%", v) } ?: "—" },
-                        labelW,
-                        colW
-                    )
-                    CompareRow(
-                        "Downside Cap %",
-                        results.map { it.second?.downsideCaptureRatioPct?.let { v -> String.format("%.1f%%", v) } ?: "—" },
-                        labelW,
-                        colW
-                    )
-                    CompareRow(
-                        "Capture Ratio",
-                        results.map { it.second?.captureRatio?.let { v -> String.format("%.2f", v) } ?: "—" },
-                        labelW,
-                        colW
-                    )
-                    CompareRow(
-                        "Up / Down Mo",
-                        results.map { it.second?.let { c -> "${c.upMonths} / ${c.downMonths}" } ?: "—" },
-                        labelW,
-                        colW
-                    )
-                    ComparePctRow("Fund Up CAGR", results.map { it.second?.fundUpsideCagrPct }, labelW, colW)
-                    ComparePctRow("Bench Up CAGR", results.map { it.second?.benchUpsideCagrPct }, labelW, colW)
-                    ComparePctRow("Fund Down CAGR", results.map { it.second?.fundDownsideCagrPct }, labelW, colW)
-                    ComparePctRow("Bench Down CAGR", results.map { it.second?.benchDownsideCagrPct }, labelW, colW)
-                    CompareRow(
-                        "Ulcer Index",
-                        results.map { it.second?.fundUlcerIndex?.let { v -> String.format("%.2f", v) } ?: "—" },
-                        labelW,
-                        colW
-                    )
-                    CompareRow(
-                        "Bench Ulcer",
-                        results.map { it.second?.benchUlcerIndex?.let { v -> String.format("%.2f", v) } ?: "—" },
-                        labelW,
-                        colW
-                    )
-                    CompareRow(
-                        "3Y Ret Outperf",
-                        results.map { it.third.first?.returnOutperformanceConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" },
-                        labelW,
-                        colW
-                    )
-                    CompareRow(
-                        "3Y Upside Perf",
-                        results.map { it.third.first?.upsidePerformanceConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" },
-                        labelW,
-                        colW
-                    )
-                    CompareRow(
-                        "3Y Down Prot",
-                        results.map { it.third.first?.downsideProtectionConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" },
-                        labelW,
-                        colW
-                    )
-                    CompareRow(
-                        "5Y Ret Outperf",
-                        results.map { it.third.second?.returnOutperformanceConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" },
-                        labelW,
-                        colW
-                    )
-                    CompareRow(
-                        "5Y Upside Perf",
-                        results.map { it.third.second?.upsidePerformanceConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" },
-                        labelW,
-                        colW
-                    )
-                    CompareRow(
-                        "5Y Down Prot",
-                        results.map { it.third.second?.downsideProtectionConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" },
-                        labelW,
-                        colW
-                    )
+                    CompareRow("Upside Cap %", results.map { it.capture?.upsideCaptureRatioPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
+                    CompareRow("Downside Cap %", results.map { it.capture?.downsideCaptureRatioPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
+                    CompareRow("Capture Ratio", results.map { it.capture?.captureRatio?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                    CompareRow("90d Ulcer Score", results.map { it.ulcerScore?.ulcerScorePct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
+                    CompareRow("Up / Down Mo", results.map { it.capture?.let { c -> "${c.upMonths} / ${c.downMonths}" } ?: "—" }, labelW, colW)
+                    ComparePctRow("Fund Up CAGR", results.map { it.capture?.fundUpsideCagrPct }, labelW, colW)
+                    ComparePctRow("Bench Up CAGR", results.map { it.capture?.benchUpsideCagrPct }, labelW, colW)
+                    ComparePctRow("Fund Down CAGR", results.map { it.capture?.fundDownsideCagrPct }, labelW, colW)
+                    ComparePctRow("Bench Down CAGR", results.map { it.capture?.benchDownsideCagrPct }, labelW, colW)
+                    CompareRow("Ulcer Index", results.map { it.capture?.fundUlcerIndex?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                    CompareRow("Bench Ulcer", results.map { it.capture?.benchUlcerIndex?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                    CompareRow("3Y Ret Outperf", results.map { it.cons3?.returnOutperformanceConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
+                    CompareRow("3Y Upside Perf", results.map { it.cons3?.upsidePerformanceConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
+                    CompareRow("3Y Down Prot", results.map { it.cons3?.downsideProtectionConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
+                    CompareRow("5Y Ret Outperf", results.map { it.cons5?.returnOutperformanceConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
+                    CompareRow("5Y Upside Perf", results.map { it.cons5?.upsidePerformanceConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
+                    CompareRow("5Y Down Prot", results.map { it.cons5?.downsideProtectionConsistencyPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
                 }
             }
 
             Text(
-                "Exact freefincal monthly CAGR methodology: Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100 (≥100% good), DCR = Fund/Bench × 100 (<100% good), Capture Ratio = UCR/DCR. Index-fund NAVs proxy for TRI (AMFI data only).",
+                "Exact freefincal monthly CAGR methodology: Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100, DCR = Fund/Bench × 100, Capture Ratio = UCR/DCR. Index-fund NAVs proxy for TRI (AMFI data only).",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

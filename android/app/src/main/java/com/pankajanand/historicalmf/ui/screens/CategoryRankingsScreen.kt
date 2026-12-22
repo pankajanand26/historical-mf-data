@@ -2,6 +2,7 @@ package com.pankajanand.historicalmf.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,12 +17,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,9 +56,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pankajanand.historicalmf.data.MfRepository
 import com.pankajanand.historicalmf.domain.FinanceMath
+import com.pankajanand.historicalmf.domain.FreefincalCategoryBundle
 import com.pankajanand.historicalmf.domain.FreefincalCategoryRankItem
 import com.pankajanand.historicalmf.domain.FreefincalSortOption
 import com.pankajanand.historicalmf.domain.RollingWindow
+import com.pankajanand.historicalmf.domain.SebiCategories
+import com.pankajanand.historicalmf.domain.SebiGroup
 import com.pankajanand.historicalmf.ui.components.CleanCard
 import com.pankajanand.historicalmf.ui.components.SchemePickerDialog
 import com.pankajanand.historicalmf.ui.components.TagBadge
@@ -72,53 +79,56 @@ fun CategoryRankingsScreen(
     val dataVersion by repository.dataVersion.collectAsState()
 
     var rollingWindow by remember { mutableStateOf(RollingWindow.THREE_YEARS) }
+    var selectedGroup by remember { mutableStateOf<SebiGroup?>(SebiGroup.EQUITY) }
+    var selectedCategory by remember { mutableStateOf("All") }
     var planFilter by remember { mutableStateOf("Direct") }
     var optionFilter by remember { mutableStateOf("Growth") }
     var sortOption by remember { mutableStateOf(FreefincalSortOption.RETURN_CONSISTENCY) }
     var consistentOnly by remember { mutableStateOf(false) }
-    var selectedCategory by remember { mutableStateOf("All") }
 
     val benchmarkOverrides = remember { mutableStateMapOf<String, Int>() }
+    val expandedUnranked = remember { mutableStateMapOf<String, Boolean>() }
     var overrideTargetCategory by remember { mutableStateOf<String?>(null) }
 
     var isLoading by remember { mutableStateOf(true) }
-    var rankingsByCategory by remember { mutableStateOf<Map<String, List<FreefincalCategoryRankItem>>>(emptyMap()) }
+    var bundles by remember { mutableStateOf<List<FreefincalCategoryBundle>>(emptyList()) }
 
     val overrideVersion = benchmarkOverrides.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" }
 
-    LaunchedEffect(dataVersion, rollingWindow, planFilter, optionFilter, overrideVersion) {
+    LaunchedEffect(dataVersion, rollingWindow, selectedGroup, planFilter, optionFilter, overrideVersion) {
         isLoading = true
-        rankingsByCategory = repository.computeFreefincalCategoryRankings(
+        bundles = repository.computeFreefincalCategoryRankings(
             window = rollingWindow,
+            sebiGroupFilter = selectedGroup,
+            selectedCategoryName = "All",
             planFilter = planFilter,
             optionFilter = optionFilter,
             benchmarkOverrides = benchmarkOverrides.toMap()
         )
-        if (selectedCategory != "All" && selectedCategory !in rankingsByCategory.keys) {
+        if (selectedCategory != "All" && bundles.none { it.info.name == selectedCategory }) {
             selectedCategory = "All"
         }
         isLoading = false
     }
 
-    val categories = remember(rankingsByCategory) { rankingsByCategory.keys.toList() }
-
-    val visibleSections = remember(rankingsByCategory, selectedCategory, sortOption, consistentOnly) {
-        val keys = if (selectedCategory == "All") categories else listOfNotNull(selectedCategory.takeIf { it in rankingsByCategory })
-        keys.mapNotNull { cat ->
-            val raw = rankingsByCategory[cat].orEmpty()
+    val visibleBundles = remember(bundles, selectedCategory, sortOption, consistentOnly) {
+        val chosen = if (selectedCategory == "All") bundles else bundles.filter { it.info.name == selectedCategory }
+        chosen.map { bundle ->
             val filtered = if (consistentOnly) {
-                raw.filter { item ->
+                bundle.rankedItems.filter { item ->
                     when (sortOption) {
                         FreefincalSortOption.DOWNSIDE_PROTECTION -> (item.consistency?.downsideProtectionConsistencyPct ?: 0.0) >= 70.0
                         FreefincalSortOption.ULCER_SCORE -> (item.ulcerScore?.ulcerScorePct ?: 0.0) >= 70.0
                         else -> (item.consistency?.returnOutperformanceConsistencyPct ?: 0.0) >= 70.0
                     }
                 }
-            } else raw
-            val sorted = FinanceMath.sortFreefincalRankings(filtered, sortOption)
-            if (sorted.isNotEmpty() || !consistentOnly) cat to sorted else null
+            } else bundle.rankedItems
+            bundle.copy(rankedItems = FinanceMath.sortFreefincalRankings(filtered, sortOption))
         }
     }
+
+    val totalPlansShown = remember(visibleBundles) { visibleBundles.sumOf { it.totalPlansInCategory } }
+    val totalRankedShown = remember(visibleBundles) { visibleBundles.sumOf { it.rankedItems.size } }
 
     Scaffold(
         topBar = {
@@ -126,13 +136,22 @@ fun CategoryRankingsScreen(
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                     title = {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Category Rankings", style = MaterialTheme.typography.titleMedium)
-                            TagBadge(
-                                text = "freefincal",
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("SEBI Category Rankings", style = MaterialTheme.typography.titleMedium)
+                                TagBadge(
+                                    text = "freefincal",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            if (!isLoading) {
+                                Text(
+                                    "$totalRankedShown ranked · $totalPlansShown total plans (${visibleBundles.size} SEBI categories)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     },
                     navigationIcon = {
@@ -156,10 +175,35 @@ fun CategoryRankingsScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .padding(padding)
         ) {
-            // Sticky controls strip
+            // Controls panel
             Surface(color = MaterialTheme.colorScheme.surface) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Window + Plan + Option row
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // 1. Official SEBI Group chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SebiCategories.preferredGroupOrder.forEach { grp ->
+                            FilterChip(
+                                selected = selectedGroup == grp,
+                                onClick = {
+                                    selectedGroup = grp
+                                    selectedCategory = "All"
+                                },
+                                label = { Text(grp.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                            )
+                        }
+                        FilterChip(
+                            selected = selectedGroup == null,
+                            onClick = {
+                                selectedGroup = null
+                                selectedCategory = "All"
+                            },
+                            label = { Text("All Groups", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+
+                    // 2. Window + Plan + Option row
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -190,7 +234,7 @@ fun CategoryRankingsScreen(
                         }
                     }
 
-                    // Sort / Freefincal screener method + >=70% threshold toggle
+                    // 3. Freefincal Sort + >=70% filter
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -216,8 +260,8 @@ fun CategoryRankingsScreen(
                         }
                     }
 
-                    // Category filter pills
-                    if (categories.isNotEmpty()) {
+                    // 4. Specific SEBI Category chips (showing ranked / total plans!)
+                    if (bundles.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -225,14 +269,19 @@ fun CategoryRankingsScreen(
                             FilterChip(
                                 selected = selectedCategory == "All",
                                 onClick = { selectedCategory = "All" },
-                                label = { Text("All (${categories.size})", style = MaterialTheme.typography.labelSmall) }
+                                label = { Text("All (${bundles.size})", style = MaterialTheme.typography.labelSmall) }
                             )
-                            categories.forEach { cat ->
-                                val count = rankingsByCategory[cat]?.size ?: 0
+                            bundles.forEach { b ->
                                 FilterChip(
-                                    selected = selectedCategory == cat,
-                                    onClick = { selectedCategory = cat },
-                                    label = { Text("$cat ($count)", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                                    selected = selectedCategory == b.info.name,
+                                    onClick = { selectedCategory = b.info.name },
+                                    label = {
+                                        Text(
+                                            "${b.info.name} (${b.rankedItems.size}/${b.totalPlansInCategory})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1
+                                        )
+                                    }
                                 )
                             }
                         }
@@ -246,26 +295,19 @@ fun CategoryRankingsScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator()
                         Text(
-                            "Ranking categories using freefincal consistency, Ulcer Score & capture ratios...",
+                            "Analyzing all funds across SEBI categories...",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-            } else if (visibleSections.isEmpty()) {
+            } else if (visibleBundles.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            if (consistentOnly) "No funds meet ≥70% consistency for this filter" else "No ranked categories available",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            if (consistentOnly) "Turn off '≥70% Only' or try another rolling window / benchmark."
-                            else "Sync funds.db.tar.gz from GitHub Releases to rank more schemes across all categories.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        "No schemes found for this SEBI group / filter.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             } else {
                 LazyColumn(
@@ -281,7 +323,7 @@ fun CategoryRankingsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "Exact freefincal screener metrics (${rollingWindow.label} rolling): Return Outperf Consistency, Upside Perf Consistency, Downside Protection Consistency, 90d rolling Ulcer Score, and monthly CAGR Upside/Downside Capture Ratios. Tap any category's benchmark to change it.",
+                                "Grouped by official SEBI 2026 mutual fund categories (merges all AMFI singular/plural/legacy labels). Ranked funds show freefincal ${rollingWindow.label} rolling consistency, 90d Ulcer Score & monthly CAGR capture ratios. Expand any category to inspect all remaining plans needing full history sync.",
                                 modifier = Modifier.padding(10.dp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -289,50 +331,60 @@ fun CategoryRankingsScreen(
                         }
                     }
 
-                    visibleSections.forEach { (cat, rankedItems) ->
-                        val benchName = rankedItems.firstOrNull()?.benchmarkName
-                            ?: rankingsByCategory[cat]?.firstOrNull()?.benchmarkName
-                            ?: "Default"
-                        val benchCode = rankedItems.firstOrNull()?.benchmarkCode
-                            ?: rankingsByCategory[cat]?.firstOrNull()?.benchmarkCode
+                    visibleBundles.forEach { bundle ->
+                        val cat = bundle.info.name
+                        val isExpanded = expandedUnranked[cat] == true
 
-                        item(key = "header_$cat") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                        item(key = "header_${bundle.info.group.name}_$cat") {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        "$cat (${rankedItems.size})",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        "Bench: ${benchName.take(36)}${if (benchCode != null) " (#$benchCode)" else ""}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                TextButton(onClick = { overrideTargetCategory = cat }) {
-                                    Text("Benchmark", style = MaterialTheme.typography.labelSmall)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                cat,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            TagBadge(text = bundle.info.group.label)
+                                        }
+                                        Text(
+                                            "${bundle.rankedItems.size} ranked / ${bundle.totalPlansInCategory} total · Bench: ${bundle.benchmarkName.take(28)} (#${bundle.benchmarkCode})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(onClick = { overrideTargetCategory = cat }) {
+                                        Text("Benchmark", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                         }
 
-                        if (rankedItems.isEmpty()) {
-                            item(key = "empty_$cat") {
+                        if (bundle.rankedItems.isEmpty()) {
+                            item(key = "empty_ranked_${bundle.info.group.name}_$cat") {
                                 Text(
-                                    "No funds in $cat passed ≥70% filter.",
+                                    if (consistentOnly) "No analyzed funds in $cat passed the ≥70% filter."
+                                    else "No funds in $cat have ≥12 NAV points locally yet. Sync funds.db.tar.gz to analyze all ${bundle.totalPlansInCategory} plans.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
                                 )
                             }
                         } else {
-                            itemsIndexed(rankedItems, key = { _, it -> "${cat}_${it.scheme.schemeCode}" }) { idx, item ->
+                            itemsIndexed(bundle.rankedItems, key = { _, it -> "r_${cat}_${it.scheme.schemeCode}" }) { idx, item ->
                                 RankedFundCard(
                                     rank = idx + 1,
                                     item = item,
@@ -342,11 +394,86 @@ fun CategoryRankingsScreen(
                                 )
                             }
                         }
+
+                        if (bundle.unrankedSchemes.isNotEmpty()) {
+                            item(key = "toggle_unranked_${bundle.info.group.name}_$cat") {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { expandedUnranked[cat] = !isExpanded }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "${if (isExpanded) "Hide" else "Show"} ${bundle.unrankedSchemes.size} more ${if (bundle.unrankedSchemes.size == 1) "plan" else "plans"} (need full history sync)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Icon(
+                                            if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (isExpanded) {
+                                items(bundle.unrankedSchemes, key = { (s, _) -> "u_${cat}_${s.schemeCode}" }) { (scheme, pts) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.fillMaxWidth().clickable { onOpenScheme(scheme.schemeCode) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    scheme.schemeName,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    "#${scheme.schemeCode} · ${scheme.plan} · ${scheme.optionType} · ${scheme.shortAmc}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            TagBadge(
+                                                text = "$pts pts",
+                                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                                item(key = "sync_cta_${bundle.info.group.name}_$cat") {
+                                    TextButton(onClick = onGoToSync) {
+                                        Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Sync funds.db.tar.gz to rank all ${bundle.totalPlansInCategory} plans")
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     item {
                         Text(
-                            "Note: Uses AMFI index-fund NAVs as proxies for TRI benchmarks (repo stores AMFI NAVs only). Bundled seed ranks 40 popular funds back to 2006; sync funds.db.tar.gz from GitHub Releases to rank all categories across the full dataset.",
+                            "Uses official SEBI 2026 categories + AMFI index-fund NAVs as proxies for TRI benchmarks (repo stores AMFI NAVs only).",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
@@ -361,6 +488,7 @@ fun CategoryRankingsScreen(
         SchemePickerDialog(
             title = "Benchmark for $targetCat",
             repository = repository,
+            showHistoryFilter = true,
             onDismiss = { overrideTargetCategory = null },
             onSelect = { chosen ->
                 benchmarkOverrides[targetCat] = chosen.schemeCode
@@ -438,7 +566,6 @@ private fun RankedFundCard(
                 }
             }
 
-            // Row 1: Freefincal Screener Consistency Metrics + 90d Ulcer Score
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 RankMiniCell(
                     label = "${rollingWindow.label} Ret Cons",
@@ -471,7 +598,6 @@ private fun RankedFundCard(
                 )
             }
 
-            // Row 2: Freefincal Monthly CAGR Capture Ratios & Ulcer Index
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 RankMiniCell(
                     label = "Upside Cap",

@@ -184,6 +184,7 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
                 WatchlistCompareScreen(
                     repository = repository,
                     onOpenScheme = { code -> navController.navigate("scheme/$code") },
+                    onGoToSync = { navController.navigate("sync") },
                     onShowMessage = ::showMessage
                 )
             }
