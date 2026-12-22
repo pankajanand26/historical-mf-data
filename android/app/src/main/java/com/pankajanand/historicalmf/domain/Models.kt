@@ -96,7 +96,68 @@ data class RiskMetrics(
     val periodHigh: Double? = null,
     val periodLow: Double? = null,
     val annualizedVolatility: Double? = null,
-    val maxDrawdown: Double? = null
+    val downsideDeviation: Double? = null,
+    val sharpeRatio: Double? = null,
+    val sortinoRatio: Double? = null,
+    val calmarRatio: Double? = null,
+    val maxDrawdown: Double? = null,
+    val maxDrawdownPeakDate: LocalDate? = null,
+    val maxDrawdownTroughDate: LocalDate? = null,
+    val maxDrawdownRecoveryDate: LocalDate? = null,
+    val recoveryDays: Long? = null,
+    val isDrawdownRecovered: Boolean = true
+)
+
+data class DrawdownPoint(
+    val date: LocalDate,
+    val drawdownPercent: Double,
+    val peakNav: Double,
+    val nav: Double
+)
+
+data class MonthlyReturnCell(
+    val month: Int, // 1..12
+    val returnPercent: Double?
+)
+
+data class CalendarYearReturn(
+    val year: Int,
+    val yearReturnPercent: Double?,
+    val isPartialYear: Boolean,
+    val months: List<MonthlyReturnCell>
+)
+
+data class DirectRegularComparison(
+    val directScheme: Scheme,
+    val regularScheme: Scheme,
+    val isViewingDirect: Boolean,
+    val oneYearGapPct: Double?,
+    val threeYearCagrGapPct: Double?,
+    val fiveYearCagrGapPct: Double?,
+    val fiveYearLumpsumExtraInr: Double?,
+    val fiveYearSipExtraInr: Double?,
+    val fiveYearLumpsumDirectValue: Double?,
+    val fiveYearLumpsumRegularValue: Double?,
+    val fiveYearSipDirectValue: Double?,
+    val fiveYearSipRegularValue: Double?
+)
+
+data class CategoryPeerRanking(
+    val categoryLabel: String,
+    val optionType: String,
+    val totalPeers: Int,
+    val rank1Y: Int?,
+    val total1Y: Int,
+    val topPercent1Y: Int?,
+    val rank3Y: Int?,
+    val total3Y: Int,
+    val topPercent3Y: Int?,
+    val rank5Y: Int?,
+    val total5Y: Int,
+    val topPercent5Y: Int?,
+    val categoryAvg1Y: Double?,
+    val categoryAvg3Y: Double?,
+    val categoryAvg5Y: Double?
 )
 
 data class CashFlow(

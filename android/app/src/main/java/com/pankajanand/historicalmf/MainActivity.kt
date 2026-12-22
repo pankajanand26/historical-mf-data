@@ -217,6 +217,7 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
                     schemeCode = code,
                     repository = repository,
                     onBack = { navController.popBackStack() },
+                    onOpenScheme = { siblingCode -> navController.navigate("scheme/$siblingCode") },
                     onOpenCalculator = { schemeCode, isSip ->
                         calcSchemeCode = schemeCode
                         calcIsSip = isSip

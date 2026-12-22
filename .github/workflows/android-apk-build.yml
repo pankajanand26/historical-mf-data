@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.2.1
+          TAG: android-v1.3.0
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.2.1" \
-              --notes "Fixes missing schemes that do not report NAV on every calendar day (adds ~998 missing 2026 schemes including Parag Parikh Flexi Cap Fund Direct/Regular, ICICI Contra, Kotak Technology, international FoFs & ETFs) — total **9,240+ active 2026 funds** bundled offline plus PPFAS Flexi Cap historical NAVs (2019–2026). Includes fuzzy search and rolling returns (\`1M\`–\`5Y\`). Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
+              --title "MF Explorer Android v1.3.0" \
+              --notes "Implements all Deeper Return & Risk Analytics: Rolling Return Comparison overlay (Compare tab), Category Peer Ranking (\`#rank/N\` & \`Top X%\`) + Category Avg chart overlay, Risk Ratios (Sharpe, Sortino, Calmar, Downside Dev, Recovery Time) with configurable risk-free rate, Direct vs Regular Cost Impact (auto-paired sibling + 5Y ₹1L lumpsum / ₹10k SIP gap), Underwater Drawdown chart, and Calendar Year + Monthly Return Heatmap. Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
           fi

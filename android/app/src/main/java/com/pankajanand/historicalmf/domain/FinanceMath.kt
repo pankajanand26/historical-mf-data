@@ -71,26 +71,72 @@ object FinanceMath {
         )
     }
 
-    fun calculateRiskMetrics(rawPoints: List<NavPoint>): RiskMetrics {
-        val points = rawPoints.sortedBy { it.date }
+    fun calculateRiskMetrics(
+        rawPoints: List<NavPoint>,
+        riskFreeRatePercent: Double = 6.5
+    ): RiskMetrics {
+        val points = rawPoints.filter { it.nav > 0.0 }.sortedBy { it.date }
         if (points.isEmpty()) return RiskMetrics()
 
         var high = Double.MIN_VALUE
         var low = Double.MAX_VALUE
-        var peak = points.first().nav
+        var peakNav = points.first().nav
+        var peakDate = points.first().date
+
         var maxDrawdown = 0.0
+        var ddPeakDate = points.first().date
+        var ddTroughDate = points.first().date
+        var ddPeakNav = points.first().nav
 
         for (p in points) {
             if (p.nav > high) high = p.nav
             if (p.nav < low) low = p.nav
-            if (p.nav > peak) peak = p.nav
-            if (peak > 0.0) {
-                val dd = ((p.nav - peak) / peak) * 100.0
-                if (dd < maxDrawdown) maxDrawdown = dd
+            if (p.nav >= peakNav) {
+                peakNav = p.nav
+                peakDate = p.date
+            }
+            if (peakNav > 0.0) {
+                val dd = ((p.nav - peakNav) / peakNav) * 100.0
+                if (dd < maxDrawdown) {
+                    maxDrawdown = dd
+                    ddPeakDate = peakDate
+                    ddTroughDate = p.date
+                    ddPeakNav = peakNav
+                }
             }
         }
 
+        // Find recovery date (first date after trough where NAV >= ddPeakNav)
+        var recoveryDate: LocalDate? = null
+        var recoveryDays: Long? = null
+        val isRecovered: Boolean
+        if (maxDrawdown < -0.01) {
+            val recPoint = points.firstOrNull { !it.date.isBefore(ddTroughDate) && it.date.isAfter(ddTroughDate) && it.nav >= ddPeakNav }
+            if (recPoint != null) {
+                recoveryDate = recPoint.date
+                recoveryDays = ChronoUnit.DAYS.between(ddPeakDate, recPoint.date)
+                isRecovered = true
+            } else {
+                recoveryDays = ChronoUnit.DAYS.between(ddPeakDate, points.last().date)
+                isRecovered = false
+            }
+        } else {
+            isRecovered = true
+        }
+
         var volatility: Double? = null
+        var downsideDeviation: Double? = null
+        var sharpeRatio: Double? = null
+        var sortinoRatio: Double? = null
+        var calmarRatio: Double? = null
+
+        val totalDays = ChronoUnit.DAYS.between(points.first().date, points.last().date)
+        val annualizedReturn = if (totalDays >= 180L) {
+            calculateCagr(points.first().nav, points.last().nav, totalDays)
+        } else if (totalDays > 0L) {
+            calculateAbsoluteReturn(points.first().nav, points.last().nav)
+        } else null
+
         if (points.size >= 5) {
             val logReturns = ArrayList<Double>(points.size - 1)
             val dayGaps = ArrayList<Long>(points.size - 1)
@@ -108,15 +154,202 @@ object FinanceMath {
                 val variance = logReturns.sumOf { (it - mean).pow(2) } / (logReturns.size - 1)
                 val avgGapDays = dayGaps.average()
                 val periodsPerYear = (365.25 / avgGapDays).coerceIn(1.0, 252.0)
-                volatility = sqrt(variance * periodsPerYear) * 100.0
+                val vol = sqrt(variance * periodsPerYear) * 100.0
+                volatility = vol
+
+                val rfPerPeriod = ln(1.0 + riskFreeRatePercent / 100.0) / periodsPerYear
+                val downsideSq = logReturns.sumOf { r ->
+                    val diff = r - rfPerPeriod
+                    if (diff < 0.0) diff * diff else 0.0
+                } / logReturns.size
+                val dDev = sqrt(downsideSq * periodsPerYear) * 100.0
+                downsideDeviation = dDev
+
+                if (annualizedReturn != null && vol > 1e-6) {
+                    sharpeRatio = (annualizedReturn - riskFreeRatePercent) / vol
+                }
+                if (annualizedReturn != null && dDev > 1e-6) {
+                    sortinoRatio = (annualizedReturn - riskFreeRatePercent) / dDev
+                }
             }
+        }
+
+        if (annualizedReturn != null && abs(maxDrawdown) > 0.01) {
+            calmarRatio = annualizedReturn / abs(maxDrawdown)
         }
 
         return RiskMetrics(
             periodHigh = if (high == Double.MIN_VALUE) null else high,
             periodLow = if (low == Double.MAX_VALUE) null else low,
             annualizedVolatility = volatility,
-            maxDrawdown = maxDrawdown
+            downsideDeviation = downsideDeviation,
+            sharpeRatio = sharpeRatio,
+            sortinoRatio = sortinoRatio,
+            calmarRatio = calmarRatio,
+            maxDrawdown = maxDrawdown,
+            maxDrawdownPeakDate = if (maxDrawdown < -0.01) ddPeakDate else null,
+            maxDrawdownTroughDate = if (maxDrawdown < -0.01) ddTroughDate else null,
+            maxDrawdownRecoveryDate = recoveryDate,
+            recoveryDays = recoveryDays,
+            isDrawdownRecovered = isRecovered
+        )
+    }
+
+    fun calculateDrawdownSeries(rawPoints: List<NavPoint>): List<DrawdownPoint> {
+        val points = rawPoints.filter { it.nav > 0.0 }.sortedBy { it.date }
+        if (points.isEmpty()) return emptyList()
+        var peak = points.first().nav
+        return points.map { p ->
+            if (p.nav > peak) peak = p.nav
+            val dd = if (peak > 0.0) ((p.nav - peak) / peak) * 100.0 else 0.0
+            DrawdownPoint(date = p.date, drawdownPercent = dd, peakNav = peak, nav = p.nav)
+        }
+    }
+
+    /**
+     * Builds calendar-year return rows with a Jan..Dec monthly return matrix.
+     * Uses the previous year's final available NAV as the baseline for each year and each month.
+     */
+    fun calculateCalendarAndMonthlyReturns(rawPoints: List<NavPoint>): List<CalendarYearReturn> {
+        val points = rawPoints.filter { it.nav > 0.0 }.sortedBy { it.date }
+        if (points.size < 2) return emptyList()
+
+        val byYear = points.groupBy { it.date.year }.toSortedMap()
+        val years = byYear.keys.toList()
+        val result = ArrayList<CalendarYearReturn>(years.size)
+
+        for (year in years) {
+            val yearPoints = byYear[year].orEmpty()
+            if (yearPoints.isEmpty()) continue
+
+            val prevYearEnd = points.lastOrNull { it.date.year < year }
+            val yearBase = prevYearEnd ?: yearPoints.first()
+            val yearEnd = yearPoints.last()
+            val yearRet = if (yearEnd.date.isAfter(yearBase.date)) {
+                calculateAbsoluteReturn(yearBase.nav, yearEnd.nav)
+            } else null
+            val isPartial = (prevYearEnd == null && yearPoints.first().date.monthValue > 1) ||
+                yearEnd.date.monthValue < 12
+
+            val byMonth = yearPoints.groupBy { it.date.monthValue }
+            val monthCells = (1..12).map { m ->
+                val mPoints = byMonth[m]
+                if (mPoints.isNullOrEmpty()) {
+                    MonthlyReturnCell(m, null)
+                } else {
+                    val mEnd = mPoints.last()
+                    val mPrev = points.lastOrNull {
+                        it.date.year < year || (it.date.year == year && it.date.monthValue < m)
+                    } ?: mPoints.first()
+                    val ret = if (mEnd.date.isAfter(mPrev.date)) {
+                        calculateAbsoluteReturn(mPrev.nav, mEnd.nav)
+                    } else null
+                    MonthlyReturnCell(m, ret)
+                }
+            }
+
+            result.add(
+                CalendarYearReturn(
+                    year = year,
+                    yearReturnPercent = yearRet,
+                    isPartialYear = isPartial,
+                    months = monthCells
+                )
+            )
+        }
+        return result.sortedByDescending { it.year }
+    }
+
+    /**
+     * Averages normalized peer curves over the target fund's dates, rescaled to the target fund's
+     * starting NAV so it overlays directly on [NavHistoryChart].
+     */
+    fun calculateCategoryAverageOverlay(
+        targetPoints: List<NavPoint>,
+        peerHistories: List<List<NavPoint>>
+    ): List<NavPoint> {
+        if (targetPoints.size < 2 || peerHistories.isEmpty()) return emptyList()
+        val startDate = targetPoints.first().date
+        val endDate = targetPoints.last().date
+        val startBaseNav = targetPoints.first().nav
+        if (startBaseNav <= 0.0) return emptyList()
+
+        // Precompute each peer's base NAV at or near startDate (within 45 days)
+        val usablePeers = peerHistories.mapNotNull { raw ->
+            val sorted = raw.filter { it.nav > 0.0 }.sortedBy { it.date }
+            val basePt = sorted.firstOrNull { !it.date.isBefore(startDate) && ChronoUnit.DAYS.between(startDate, it.date) <= 45L }
+                ?: sorted.lastOrNull { !it.date.isAfter(startDate) && ChronoUnit.DAYS.between(it.date, startDate) <= 45L }
+                ?: return@mapNotNull null
+            if (sorted.last().date.isBefore(endDate.minusDays(45L))) return@mapNotNull null
+            basePt.nav to sorted
+        }
+        if (usablePeers.isEmpty()) return emptyList()
+
+        val overlay = ArrayList<NavPoint>(targetPoints.size)
+        for (tp in targetPoints) {
+            var sumRatio = 0.0
+            var count = 0
+            for ((peerBase, peerPts) in usablePeers) {
+                val nearest = peerPts.lastOrNull { !it.date.isAfter(tp.date) } ?: continue
+                if (ChronoUnit.DAYS.between(nearest.date, tp.date) <= 65L) {
+                    sumRatio += (nearest.nav / peerBase)
+                    count++
+                }
+            }
+            if (count > 0) {
+                overlay.add(NavPoint(tp.date, startBaseNav * (sumRatio / count)))
+            }
+        }
+        return if (overlay.size >= 2) overlay else emptyList()
+    }
+
+    /**
+     * Returns (1-based rank, total peers, Top X% rounded up) where rank 1 = highest return.
+     */
+    fun computeRankAndTopPercent(targetValue: Double?, allValues: List<Double>): Triple<Int?, Int, Int?> {
+        if (targetValue == null || allValues.isEmpty()) return Triple(null, allValues.size, null)
+        val sortedDesc = allValues.sortedDescending()
+        val betterCount = sortedDesc.count { it > targetValue + 1e-9 }
+        val rank = betterCount + 1
+        val topPct = ((rank.toDouble() / sortedDesc.size.toDouble()) * 100.0).let {
+            kotlin.math.ceil(it).toInt().coerceIn(1, 100)
+        }
+        return Triple(rank, sortedDesc.size, topPct)
+    }
+
+    fun calculateDirectRegularComparison(
+        directScheme: Scheme,
+        directHistory: List<NavPoint>,
+        regularScheme: Scheme,
+        regularHistory: List<NavPoint>,
+        isViewingDirect: Boolean
+    ): DirectRegularComparison {
+        val dRet = calculateReturnsSummary(directHistory)
+        val rRet = calculateReturnsSummary(regularHistory)
+
+        val endD = directHistory.lastOrNull()?.date
+        val endR = regularHistory.lastOrNull()?.date
+        val commonEnd = if (endD != null && endR != null) minOf(endD, endR) else LocalDate.now()
+        val start5Y = commonEnd.minusYears(5)
+
+        val dLs = simulateLumpsum(directScheme.schemeCode, directScheme.schemeName, directHistory, 100_000.0, start5Y, commonEnd)
+        val rLs = simulateLumpsum(regularScheme.schemeCode, regularScheme.schemeName, regularHistory, 100_000.0, start5Y, commonEnd)
+        val dSip = simulateSip(directScheme.schemeCode, directScheme.schemeName, directHistory, 10_000.0, start5Y, commonEnd)
+        val rSip = simulateSip(regularScheme.schemeCode, regularScheme.schemeName, regularHistory, 10_000.0, start5Y, commonEnd)
+
+        return DirectRegularComparison(
+            directScheme = directScheme,
+            regularScheme = regularScheme,
+            isViewingDirect = isViewingDirect,
+            oneYearGapPct = if (dRet.oneYear != null && rRet.oneYear != null) dRet.oneYear - rRet.oneYear else null,
+            threeYearCagrGapPct = if (dRet.threeYearsCagr != null && rRet.threeYearsCagr != null) dRet.threeYearsCagr - rRet.threeYearsCagr else null,
+            fiveYearCagrGapPct = if (dRet.fiveYearsCagr != null && rRet.fiveYearsCagr != null) dRet.fiveYearsCagr - rRet.fiveYearsCagr else null,
+            fiveYearLumpsumExtraInr = if (dLs != null && rLs != null) dLs.currentValue - rLs.currentValue else null,
+            fiveYearSipExtraInr = if (dSip != null && rSip != null) dSip.currentValue - rSip.currentValue else null,
+            fiveYearLumpsumDirectValue = dLs?.currentValue,
+            fiveYearLumpsumRegularValue = rLs?.currentValue,
+            fiveYearSipDirectValue = dSip?.currentValue,
+            fiveYearSipRegularValue = rSip?.currentValue
         )
     }
 

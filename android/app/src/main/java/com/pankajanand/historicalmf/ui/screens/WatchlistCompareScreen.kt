@@ -239,6 +239,55 @@ fun WatchlistCompareScreen(
                         }
                     }
 
+                    // Rolling Return Comparison Overlay Chart (1M..5Y)
+                    var rollingCompareWindow by remember { mutableStateOf(com.pankajanand.historicalmf.domain.RollingWindow.THREE_YEARS) }
+                    val rollingSeries = remember(compareAnalytics, rollingCompareWindow) {
+                        compareAnalytics.mapNotNull { item ->
+                            val rr = FinanceMath.calculateRollingReturns(item.history, rollingCompareWindow)
+                            if (rr != null) item.scheme.schemeName to rr else null
+                        }
+                    }
+                    CleanCard {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Rolling Return Comparison", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    if (rollingCompareWindow.annualized) "CAGR" else "Abs",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                com.pankajanand.historicalmf.domain.RollingWindow.entries.forEach { w ->
+                                    val active = w == rollingCompareWindow
+                                    Surface(
+                                        onClick = { rollingCompareWindow = w },
+                                        shape = RoundedCornerShape(7.dp),
+                                        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(modifier = Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                            Text(
+                                                w.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            com.pankajanand.historicalmf.ui.components.MultiRollingCompareChart(seriesList = rollingSeries)
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)

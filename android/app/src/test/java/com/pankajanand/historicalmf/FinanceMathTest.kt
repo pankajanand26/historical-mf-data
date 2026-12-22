@@ -160,4 +160,49 @@ class FinanceMathTest {
         assertEquals(13, r5y!!.points.size)
         assertEquals(12.68, r5y.average, 0.25)
     }
+
+    @Test
+    fun deeperAnalyticsCalculations() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2022, 12, 30), 100.0),
+            NavPoint(LocalDate.of(2023, 3, 31), 120.0),
+            NavPoint(LocalDate.of(2023, 6, 30), 90.0),  // -25% drawdown from 120
+            NavPoint(LocalDate.of(2023, 9, 30), 108.0),
+            NavPoint(LocalDate.of(2023, 12, 29), 125.0), // recovered past 120
+            NavPoint(LocalDate.of(2024, 6, 30), 140.0),
+            NavPoint(LocalDate.of(2024, 12, 31), 150.0)
+        )
+
+        val risk = FinanceMath.calculateRiskMetrics(history, riskFreeRatePercent = 6.5)
+        assertEquals(-25.0, risk.maxDrawdown!!, 1e-6)
+        assertEquals(LocalDate.of(2023, 3, 31), risk.maxDrawdownPeakDate)
+        assertEquals(LocalDate.of(2023, 6, 30), risk.maxDrawdownTroughDate)
+        assertEquals(LocalDate.of(2023, 12, 29), risk.maxDrawdownRecoveryDate)
+        assertTrue(risk.isDrawdownRecovered)
+        assertNotNull(risk.sharpeRatio)
+        assertNotNull(risk.sortinoRatio)
+        assertNotNull(risk.calmarRatio)
+        assertNotNull(risk.downsideDeviation)
+
+        val dd = FinanceMath.calculateDrawdownSeries(history)
+        assertEquals(history.size, dd.size)
+        assertEquals(0.0, dd.first().drawdownPercent, 1e-6)
+        assertEquals(-25.0, dd[2].drawdownPercent, 1e-6)
+        assertEquals(0.0, dd[4].drawdownPercent, 1e-6)
+
+        val cal = FinanceMath.calculateCalendarAndMonthlyReturns(history)
+        assertTrue(cal.any { it.year == 2023 && Math.abs((it.yearReturnPercent ?: 0.0) - 25.0) < 0.01 })
+        assertTrue(cal.any { it.year == 2024 && Math.abs((it.yearReturnPercent ?: 0.0) - 20.0) < 0.01 })
+
+        val (rank, total, topPct) = FinanceMath.computeRankAndTopPercent(18.0, listOf(10.0, 15.0, 18.0, 22.0))
+        assertEquals(2, rank)
+        assertEquals(4, total)
+        assertEquals(50, topPct)
+
+        val peer1 = history.map { NavPoint(it.date, it.nav * 2.0) }
+        val overlay = FinanceMath.calculateCategoryAverageOverlay(history, listOf(peer1))
+        assertEquals(history.size, overlay.size)
+        assertEquals(history.first().nav, overlay.first().nav, 1e-4)
+        assertEquals(history.last().nav, overlay.last().nav, 1e-4)
+    }
 }

@@ -774,6 +774,82 @@ class MfDatabaseHelper(private val context: Context) :
         )
     }
 
+    fun getSchemesInCategoryAndOption(
+        amc: String? = null,
+        category: String,
+        optionType: String,
+        planFilter: String? = null,
+        limit: Int = 80
+    ): List<Scheme> {
+        val db = readableDatabase
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (!amc.isNullOrBlank()) {
+            clauses.add("s.amc = ?")
+            args.add(amc)
+        }
+        if (category.isNotBlank()) {
+            clauses.add("s.category = ?")
+            args.add(category)
+        }
+        if (optionType.isNotBlank()) {
+            clauses.add("s.option_type = ?")
+            args.add(optionType)
+        }
+        if (!planFilter.isNullOrBlank()) {
+            clauses.add("s.plan = ?")
+            args.add(planFilter)
+        }
+        val whereSql = if (clauses.isEmpty()) "" else "WHERE " + clauses.joinToString(" AND ")
+        val sql = """
+            SELECT s.scheme_code, s.scheme_name, s.amc, s.category, s.plan, s.option_type,
+                   s.isin_payout, s.isin_reinvestment, s.latest_nav, s.latest_date, s.prev_nav,
+                   CASE WHEN w.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_watch,
+                   CASE WHEN c.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_comp
+            FROM scheme_data s
+            LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
+            LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
+            $whereSql
+            ORDER BY (SELECT COUNT(*) FROM nav_data n WHERE n.scheme_code = s.scheme_code) DESC, s.scheme_name ASC
+            LIMIT $limit
+        """.trimIndent()
+        return db.rawQuery(sql, args.toTypedArray()).use { cursor ->
+            val list = mutableListOf<Scheme>()
+            while (cursor.moveToNext()) list.add(readScheme(cursor))
+            list
+        }
+    }
+
+    fun getSchemesWithMinHistoryInCategory(
+        category: String,
+        optionType: String,
+        plan: String,
+        minPoints: Int = 5,
+        limit: Int = 80
+    ): List<Scheme> {
+        val db = readableDatabase
+        val sql = """
+            SELECT s.scheme_code, s.scheme_name, s.amc, s.category, s.plan, s.option_type,
+                   s.isin_payout, s.isin_reinvestment, s.latest_nav, s.latest_date, s.prev_nav,
+                   CASE WHEN w.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_watch,
+                   CASE WHEN c.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_comp
+            FROM scheme_data s
+            INNER JOIN (
+                SELECT scheme_code, COUNT(*) AS cnt FROM nav_data GROUP BY scheme_code HAVING cnt >= $minPoints
+            ) nc ON nc.scheme_code = s.scheme_code
+            LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
+            LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
+            WHERE s.category = ? AND s.option_type = ? AND s.plan = ?
+            ORDER BY nc.cnt DESC
+            LIMIT $limit
+        """.trimIndent()
+        return db.rawQuery(sql, arrayOf(category, optionType, plan)).use { cursor ->
+            val list = mutableListOf<Scheme>()
+            while (cursor.moveToNext()) list.add(readScheme(cursor))
+            list
+        }
+    }
+
     companion object {
         const val DB_NAME = "mf_explorer.db"
         const val DB_VERSION = 3
@@ -782,5 +858,6 @@ class MfDatabaseHelper(private val context: Context) :
         const val META_SEED_LOADED = "seed_loaded"
         const val META_FULL_CATALOG_LOADED = "full_catalog_2026_v2"
         const val META_THEME_MODE = "theme_mode"
+        const val META_RISK_FREE_RATE = "risk_free_rate_pct"
     }
 }

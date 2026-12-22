@@ -41,6 +41,9 @@ class MfRepository(private val context: Context) {
     private val _themeMode = MutableStateFlow(ThemeMode.LIGHT)
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
+    private val _riskFreeRate = MutableStateFlow(6.5)
+    val riskFreeRate: StateFlow<Double> = _riskFreeRate.asStateFlow()
+
     @Volatile
     private var cachedCatalogForSearch: List<Scheme>? = null
     @Volatile
@@ -57,6 +60,13 @@ class MfRepository(private val context: Context) {
 
     suspend fun loadThemePreference() = withContext(Dispatchers.IO) {
         _themeMode.value = ThemeMode.fromKey(dbHelper.getMeta(MfDatabaseHelper.META_THEME_MODE))
+        _riskFreeRate.value = dbHelper.getMeta(MfDatabaseHelper.META_RISK_FREE_RATE)?.toDoubleOrNull()?.coerceIn(0.0, 15.0) ?: 6.5
+    }
+
+    suspend fun setRiskFreeRate(ratePercent: Double) = withContext(Dispatchers.IO) {
+        val safe = ratePercent.coerceIn(0.0, 15.0)
+        dbHelper.setMeta(MfDatabaseHelper.META_RISK_FREE_RATE, safe.toString())
+        _riskFreeRate.value = safe
     }
 
     suspend fun setThemeMode(mode: ThemeMode) = withContext(Dispatchers.IO) {
@@ -160,6 +170,128 @@ class MfRepository(private val context: Context) {
 
     suspend fun getNavHistory(schemeCode: Int): List<NavPoint> =
         withContext(Dispatchers.IO) { dbHelper.getNavHistory(schemeCode) }
+
+    /**
+     * Automatically finds the opposite plan variant (Direct <-> Regular) for the same fund
+     * and computes 1Y/3Y/5Y return gaps plus 5Y ₹1L lumpsum and ₹10k/mo SIP wealth impact.
+     */
+    suspend fun getDirectRegularComparison(
+        scheme: Scheme,
+        schemeHistory: List<NavPoint>
+    ): com.pankajanand.historicalmf.domain.DirectRegularComparison? = withContext(Dispatchers.IO) {
+        val targetPlan = when (scheme.plan) {
+            "Direct" -> "Regular"
+            "Regular" -> "Direct"
+            else -> return@withContext null
+        }
+        val candidates = dbHelper.getSchemesInCategoryAndOption(
+            amc = scheme.amc.ifBlank { null },
+            category = scheme.category,
+            optionType = scheme.optionType,
+            planFilter = targetPlan,
+            limit = 150
+        )
+        if (candidates.isEmpty()) return@withContext null
+
+        val baseNorm = stripPlanAndOptionTokens(scheme.schemeName)
+        if (baseNorm.isBlank()) return@withContext null
+
+        val match = candidates.firstOrNull { c ->
+            stripPlanAndOptionTokens(c.schemeName) == baseNorm
+        } ?: candidates
+            .map { c -> c to com.pankajanand.historicalmf.domain.FuzzySearch.damerauLevenshtein(baseNorm, stripPlanAndOptionTokens(c.schemeName), 3) }
+            .filter { it.second <= 3 }
+            .minByOrNull { it.second }
+            ?.first
+            ?: return@withContext null
+
+        val siblingHist = dbHelper.getNavHistory(match.schemeCode)
+        if (schemeHistory.size < 2 && siblingHist.size < 2) return@withContext null
+
+        val isViewingDirect = scheme.plan == "Direct"
+        val directScheme = if (isViewingDirect) scheme else match
+        val directHist = if (isViewingDirect) schemeHistory else siblingHist
+        val regularScheme = if (isViewingDirect) match else scheme
+        val regularHist = if (isViewingDirect) siblingHist else schemeHistory
+
+        FinanceMath.calculateDirectRegularComparison(
+            directScheme = directScheme,
+            directHistory = directHist,
+            regularScheme = regularScheme,
+            regularHistory = regularHist,
+            isViewingDirect = isViewingDirect
+        )
+    }
+
+    private fun stripPlanAndOptionTokens(name: String): String {
+        val stopWords = setOf(
+            "direct", "regular", "plan", "growth", "option", "opt",
+            "idcw", "dividend", "payout", "reinvestment", "reinv", "institutional"
+        )
+        return com.pankajanand.historicalmf.domain.FuzzySearch.normalize(name)
+            .split(' ')
+            .filter { it.isNotEmpty() && it !in stopWords }
+            .joinToString(" ")
+    }
+
+    /**
+     * Computes peer ranking (1Y / 3Y / 5Y rank & Top X%) and returns peer histories
+     * for drawing the Category Average overlay curve on the NAV chart.
+     */
+    suspend fun getCategoryPeersAnalytics(
+        scheme: Scheme,
+        schemeHistory: List<NavPoint>
+    ): Pair<com.pankajanand.historicalmf.domain.CategoryPeerRanking?, List<List<NavPoint>>> = withContext(Dispatchers.IO) {
+        if (scheme.category.isBlank() || schemeHistory.size < 2) return@withContext (null to emptyList())
+        val peers = dbHelper.getSchemesWithMinHistoryInCategory(
+            category = scheme.category,
+            optionType = scheme.optionType,
+            plan = scheme.plan,
+            minPoints = 5,
+            limit = 60
+        )
+        if (peers.size < 2) return@withContext (null to emptyList())
+
+        val peerHistories = ArrayList<List<NavPoint>>(peers.size)
+        val ret1YList = mutableListOf<Double>()
+        val ret3YList = mutableListOf<Double>()
+        val ret5YList = mutableListOf<Double>()
+
+        for (p in peers) {
+            val h = if (p.schemeCode == scheme.schemeCode) schemeHistory else dbHelper.getNavHistory(p.schemeCode)
+            if (h.size < 5) continue
+            if (p.schemeCode != scheme.schemeCode) peerHistories.add(h)
+            val rs = FinanceMath.calculateReturnsSummary(h)
+            rs.oneYear?.let { ret1YList.add(it) }
+            rs.threeYearsCagr?.let { ret3YList.add(it) }
+            rs.fiveYearsCagr?.let { ret5YList.add(it) }
+        }
+
+        if (peerHistories.isEmpty()) return@withContext (null to emptyList())
+        val targetRet = FinanceMath.calculateReturnsSummary(schemeHistory)
+        val (r1, t1, p1) = FinanceMath.computeRankAndTopPercent(targetRet.oneYear, ret1YList)
+        val (r3, t3, p3) = FinanceMath.computeRankAndTopPercent(targetRet.threeYearsCagr, ret3YList)
+        val (r5, t5, p5) = FinanceMath.computeRankAndTopPercent(targetRet.fiveYearsCagr, ret5YList)
+
+        val ranking = com.pankajanand.historicalmf.domain.CategoryPeerRanking(
+            categoryLabel = scheme.shortCategory,
+            optionType = "${scheme.plan} · ${scheme.optionType}",
+            totalPeers = peerHistories.size + 1,
+            rank1Y = r1,
+            total1Y = t1,
+            topPercent1Y = p1,
+            rank3Y = r3,
+            total3Y = t3,
+            topPercent3Y = p3,
+            rank5Y = r5,
+            total5Y = t5,
+            topPercent5Y = p5,
+            categoryAvg1Y = if (ret1YList.isNotEmpty()) ret1YList.average() else null,
+            categoryAvg3Y = if (ret3YList.isNotEmpty()) ret3YList.average() else null,
+            categoryAvg5Y = if (ret5YList.isNotEmpty()) ret5YList.average() else null
+        )
+        ranking to peerHistories
+    }
 
     suspend fun getNavOnOrAfterDate(schemeCode: Int, date: LocalDate): Pair<LocalDate, Double>? =
         withContext(Dispatchers.IO) { dbHelper.getNavOnOrAfterDate(schemeCode, date) }

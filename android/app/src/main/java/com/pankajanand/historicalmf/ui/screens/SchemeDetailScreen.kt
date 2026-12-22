@@ -2,6 +2,7 @@ package com.pankajanand.historicalmf.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,14 +53,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pankajanand.historicalmf.data.MfRepository
+import com.pankajanand.historicalmf.domain.CalendarYearReturn
+import com.pankajanand.historicalmf.domain.CategoryPeerRanking
+import com.pankajanand.historicalmf.domain.DirectRegularComparison
+import com.pankajanand.historicalmf.domain.DrawdownPoint
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.NavPoint
+import com.pankajanand.historicalmf.domain.RollingReturnPoint
+import com.pankajanand.historicalmf.domain.RollingWindow
 import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.TimeRange
 import com.pankajanand.historicalmf.ui.components.ChangePill
 import com.pankajanand.historicalmf.ui.components.CleanCard
+import com.pankajanand.historicalmf.ui.components.DrawdownChart
+import com.pankajanand.historicalmf.ui.components.MonthlyReturnHeatmap
 import com.pankajanand.historicalmf.ui.components.NavHistoryChart
 import com.pankajanand.historicalmf.ui.components.RangeSelectorRow
+import com.pankajanand.historicalmf.ui.components.ReturnDistributionBars
+import com.pankajanand.historicalmf.ui.components.RollingReturnsChart
 import com.pankajanand.historicalmf.ui.components.TagBadge
 import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
@@ -72,6 +84,7 @@ fun SchemeDetailScreen(
     schemeCode: Int,
     repository: MfRepository,
     onBack: () -> Unit,
+    onOpenScheme: (Int) -> Unit = {},
     onOpenCalculator: (Int, Boolean) -> Unit,
     onAddToPortfolio: (Int) -> Unit,
     onGoToSync: () -> Unit,
@@ -79,25 +92,50 @@ fun SchemeDetailScreen(
 ) {
     val scope = rememberCoroutineScope()
     val dataVersion by repository.dataVersion.collectAsState()
+    val riskFreeRate by repository.riskFreeRate.collectAsState()
 
     var scheme by remember { mutableStateOf<Scheme?>(null) }
     var fullHistory by remember { mutableStateOf<List<NavPoint>>(emptyList()) }
+    var peerRanking by remember { mutableStateOf<CategoryPeerRanking?>(null) }
+    var peerHistories by remember { mutableStateOf<List<List<NavPoint>>>(emptyList()) }
+    var directRegComp by remember { mutableStateOf<DirectRegularComparison?>(null) }
+
     var selectedRange by remember { mutableStateOf(TimeRange.ONE_YEAR) }
+    var showCategoryOverlay by remember { mutableStateOf(true) }
     var scrubbedPoint by remember { mutableStateOf<NavPoint?>(null) }
+    var scrubbedDd by remember { mutableStateOf<DrawdownPoint?>(null) }
 
     LaunchedEffect(schemeCode, dataVersion) {
-        scheme = repository.getSchemeByCode(schemeCode)
-        fullHistory = repository.getNavHistory(schemeCode)
+        val loadedScheme = repository.getSchemeByCode(schemeCode)
+        scheme = loadedScheme
+        val loadedHist = repository.getNavHistory(schemeCode)
+        fullHistory = loadedHist
+        if (loadedScheme != null) {
+            directRegComp = repository.getDirectRegularComparison(loadedScheme, loadedHist)
+            val (ranking, peers) = repository.getCategoryPeersAnalytics(loadedScheme, loadedHist)
+            peerRanking = ranking
+            peerHistories = peers
+        }
     }
 
     val rangePoints = remember(fullHistory, selectedRange) {
         FinanceMath.filterByRange(fullHistory, selectedRange)
     }
+    val categoryOverlay = remember(rangePoints, peerHistories, showCategoryOverlay) {
+        if (!showCategoryOverlay || peerHistories.isEmpty()) null
+        else FinanceMath.calculateCategoryAverageOverlay(rangePoints, peerHistories)
+    }
     val returnsSummary = remember(fullHistory) {
         FinanceMath.calculateReturnsSummary(fullHistory)
     }
-    val riskMetrics = remember(rangePoints) {
-        FinanceMath.calculateRiskMetrics(rangePoints)
+    val riskMetrics = remember(rangePoints, riskFreeRate) {
+        FinanceMath.calculateRiskMetrics(rangePoints, riskFreeRate)
+    }
+    val drawdownSeries = remember(rangePoints) {
+        FinanceMath.calculateDrawdownSeries(rangePoints)
+    }
+    val calendarYears = remember(fullHistory) {
+        FinanceMath.calculateCalendarAndMonthlyReturns(fullHistory)
     }
 
     val rangeReturn = remember(rangePoints) {
@@ -179,7 +217,7 @@ fun SchemeDetailScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Hero Chart Card
+            // 1. Hero Chart Card (with Category Avg overlay toggle)
             CleanCard {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(s.schemeName, style = MaterialTheme.typography.titleLarge)
@@ -223,36 +261,48 @@ fun SchemeDetailScreen(
                         }
                     }
 
-                    rangeReturn?.let { (absRet, cagr) ->
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            absRet?.let {
-                                Text(
-                                    "${selectedRange.label}: ${FinanceMath.formatPercent(it)}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (it >= 0) gainColor() else lossColor()
-                                )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        rangeReturn?.let { (absRet, cagr) ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                absRet?.let {
+                                    Text(
+                                        "${selectedRange.label}: ${FinanceMath.formatPercent(it)}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (it >= 0) gainColor() else lossColor()
+                                    )
+                                }
+                                cagr?.let {
+                                    Text(
+                                        "CAGR: ${FinanceMath.formatPercent(it)}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (it >= 0) gainColor() else lossColor()
+                                    )
+                                }
                             }
-                            cagr?.let {
-                                Text(
-                                    "CAGR: ${FinanceMath.formatPercent(it)}",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (it >= 0) gainColor() else lossColor()
-                                )
-                            }
+                        } ?: Spacer(Modifier.width(1.dp))
+
+                        if (peerHistories.isNotEmpty()) {
+                            FilterChip(
+                                selected = showCategoryOverlay,
+                                onClick = { showCategoryOverlay = !showCategoryOverlay },
+                                label = { Text("Cat Avg", style = MaterialTheme.typography.labelSmall) }
+                            )
                         }
                     }
 
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
                     NavHistoryChart(
                         points = rangePoints,
+                        overlaySeries = categoryOverlay,
+                        overlayLabel = "Cat Avg",
                         onScrub = { scrubbedPoint = it }
                     )
                     Spacer(Modifier.height(12.dp))
-                    RangeSelectorRow(
-                        selected = selectedRange,
-                        onSelect = { selectedRange = it }
-                    )
+                    RangeSelectorRow(selected = selectedRange, onSelect = { selectedRange = it })
 
                     if (fullHistory.size <= 5) {
                         Spacer(Modifier.height(12.dp))
@@ -267,15 +317,10 @@ fun SchemeDetailScreen(
                                 modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Default.CloudSync,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(Icons.Default.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    "Only ${fullHistory.size} recent NAV points stored locally. Sync funds.db.tar.gz from GitHub Releases to view full historical chart & CAGR.",
+                                    "Only ${fullHistory.size} recent NAV points stored locally. Sync funds.db.tar.gz from GitHub Releases for full history, peer ranking, drawdown & rolling charts.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
@@ -286,10 +331,7 @@ fun SchemeDetailScreen(
             }
 
             // Quick Actions
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = { onOpenCalculator(s.schemeCode, true) },
                     modifier = Modifier.weight(1f),
@@ -303,9 +345,7 @@ fun SchemeDetailScreen(
                     onClick = { onOpenCalculator(s.schemeCode, false) },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text("Lumpsum", maxLines = 1)
-                }
+                ) { Text("Lumpsum", maxLines = 1) }
                 OutlinedButton(
                     onClick = { onAddToPortfolio(s.schemeCode) },
                     modifier = Modifier.weight(1f),
@@ -317,10 +357,45 @@ fun SchemeDetailScreen(
                 }
             }
 
-            // Trailing Returns
+            // 2. Category Peer Ranking Card
+            peerRanking?.let { pr ->
+                CleanCard {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Category Peer Ranking", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "${pr.totalPeers} peers",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            "${pr.categoryLabel} (${pr.optionType})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PeerRankTile("1Y Rank", pr.rank1Y, pr.total1Y, pr.topPercent1Y, pr.categoryAvg1Y, Modifier.weight(1f))
+                            PeerRankTile("3Y Rank", pr.rank3Y, pr.total3Y, pr.topPercent3Y, pr.categoryAvg3Y, Modifier.weight(1f))
+                            PeerRankTile("5Y Rank", pr.rank5Y, pr.total5Y, pr.topPercent5Y, pr.categoryAvg5Y, Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            // 3. Direct vs Regular Cost Impact Card
+            directRegComp?.let { comp ->
+                DirectRegularCard(comp = comp, onOpenSibling = onOpenScheme)
+            }
+
+            // 4. Historical Returns & Risk Ratios Card (with configurable Risk-Free Rate)
             CleanCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Historical Returns & Risk", style = MaterialTheme.typography.titleMedium)
+                    Text("Historical Returns", style = MaterialTheme.typography.titleMedium)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MetricTile("1M Abs", returnsSummary.oneMonth, Modifier.weight(1f))
                         MetricTile("3M Abs", returnsSummary.threeMonths, Modifier.weight(1f))
@@ -331,28 +406,104 @@ fun SchemeDetailScreen(
                         MetricTile("3Y CAGR", returnsSummary.threeYearsCagr, Modifier.weight(1f))
                         MetricTile("5Y CAGR", returnsSummary.fiveYearsCagr, Modifier.weight(1f))
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Risk Ratios (${selectedRange.label})", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Rf ${String.format("%.1f%%", riskFreeRate)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    // Risk-free rate preset selector
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(5.0, 6.0, 6.5, 7.0, 7.5).forEach { rf ->
+                            FilterChip(
+                                selected = kotlin.math.abs(riskFreeRate - rf) < 0.05,
+                                onClick = { scope.launch { repository.setRiskFreeRate(rf) } },
+                                label = { Text("${String.format("%.1f%%", rf)}", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RatioTile("Sharpe", riskMetrics.sharpeRatio, Modifier.weight(1f))
+                        RatioTile("Sortino", riskMetrics.sortinoRatio, Modifier.weight(1f))
+                        RatioTile("Calmar", riskMetrics.calmarRatio, Modifier.weight(1f))
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        InfoTile("Volatility", riskMetrics.annualizedVolatility?.let { String.format("%.2f%%", it) } ?: "—", Modifier.weight(1f))
+                        InfoTile("Downside Dev", riskMetrics.downsideDeviation?.let { String.format("%.2f%%", it) } ?: "—", Modifier.weight(1f))
+                        InfoTile(
+                            "Recovery",
+                            when {
+                                riskMetrics.maxDrawdown == null || riskMetrics.maxDrawdown!! >= -0.01 -> "None"
+                                riskMetrics.recoveryDays == null -> "—"
+                                riskMetrics.isDrawdownRecovered -> formatDuration(riskMetrics.recoveryDays!!)
+                                else -> "${formatDuration(riskMetrics.recoveryDays!!)}*"
+                            },
+                            Modifier.weight(1f)
+                        )
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MetricTile(
                             if (returnsSummary.maxIsAnnualized) "MAX CAGR" else "MAX Abs",
                             returnsSummary.maxReturn,
                             Modifier.weight(1f)
                         )
-                        InfoTile(
-                            "Volatility",
-                            riskMetrics.annualizedVolatility?.let { String.format("%.2f%%", it) } ?: "—",
-                            Modifier.weight(1f)
-                        )
-                        InfoTile(
-                            "Max DD",
-                            riskMetrics.maxDrawdown?.let { String.format("%.2f%%", it) } ?: "—",
-                            Modifier.weight(1f)
-                        )
+                        InfoTile("Period High", riskMetrics.periodHigh?.let { FinanceMath.formatNav(it) } ?: "—", Modifier.weight(1f))
+                        InfoTile("Period Low", riskMetrics.periodLow?.let { FinanceMath.formatNav(it) } ?: "—", Modifier.weight(1f))
                     }
                 }
             }
 
-            // Rolling Returns Card
+            // 5. Underwater Drawdown Chart Card
+            if (drawdownSeries.size >= 2) {
+                CleanCard {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Drawdown (${selectedRange.label})", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                scrubbedDd?.let { "${it.date}: ${String.format("%.2f%%", it.drawdownPercent)}" }
+                                    ?: "Peak-to-trough %",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (scrubbedDd != null) lossColor() else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DrawdownChart(points = drawdownSeries, onScrub = { scrubbedDd = it })
+                        if (riskMetrics.maxDrawdownPeakDate != null && riskMetrics.maxDrawdownTroughDate != null) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Peak: ${riskMetrics.maxDrawdownPeakDate}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Trough: ${riskMetrics.maxDrawdownTroughDate}", style = MaterialTheme.typography.labelSmall, color = lossColor())
+                                Text(
+                                    riskMetrics.maxDrawdownRecoveryDate?.let { "Recovered: $it" } ?: "Not yet recovered",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (riskMetrics.isDrawdownRecovered) gainColor() else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Rolling Returns Card
             RollingReturnsCard(fullHistory = fullHistory)
+
+            // 7. Calendar Years & Monthly Return Heatmap Card
+            if (calendarYears.isNotEmpty()) {
+                CalendarHeatmapCard(years = calendarYears)
+            }
 
             // Scheme Metadata
             CleanCard {
@@ -376,7 +527,14 @@ fun SchemeDetailScreen(
 }
 
 @Composable
-private fun MetricTile(label: String, value: Double?, modifier: Modifier = Modifier) {
+private fun PeerRankTile(
+    label: String,
+    rank: Int?,
+    total: Int,
+    topPercent: Int?,
+    categoryAvg: Double?,
+    modifier: Modifier = Modifier
+) {
     Column(
         modifier = modifier
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
@@ -384,6 +542,149 @@ private fun MetricTile(label: String, value: Double?, modifier: Modifier = Modif
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            if (rank != null) "#$rank / $total" else "—",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold
+        )
+        if (topPercent != null) {
+            Text(
+                "Top $topPercent%",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (topPercent <= 25) gainColor() else MaterialTheme.colorScheme.primary
+            )
+        }
+        categoryAvg?.let {
+            Text(
+                "Avg ${FinanceMath.formatPercent(it)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun DirectRegularCard(
+    comp: DirectRegularComparison,
+    onOpenSibling: (Int) -> Unit
+) {
+    val sibling = if (comp.isViewingDirect) comp.regularScheme else comp.directScheme
+    val siblingLabel = if (comp.isViewingDirect) "Regular" else "Direct"
+
+    CleanCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Direct vs Regular Impact", style = MaterialTheme.typography.titleMedium)
+                TagBadge(
+                    text = if (comp.isViewingDirect) "Viewing Direct" else "Viewing Regular",
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricTile("1Y Gap", comp.oneYearGapPct, Modifier.weight(1f))
+                MetricTile("3Y CAGR Gap", comp.threeYearCagrGapPct, Modifier.weight(1f))
+                MetricTile("5Y CAGR Gap", comp.fiveYearCagrGapPct, Modifier.weight(1f))
+            }
+            if (comp.fiveYearLumpsumExtraInr != null || comp.fiveYearSipExtraInr != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Extra wealth earned by Direct Plan (5Y actual)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        comp.fiveYearLumpsumExtraInr?.let { extra ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("₹1L Lumpsum", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "+${FinanceMath.formatInr(extra)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (extra >= 0) gainColor() else lossColor()
+                                )
+                            }
+                        }
+                        comp.fiveYearSipExtraInr?.let { extra ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("₹10k / mo SIP", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "+${FinanceMath.formatInr(extra)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (extra >= 0) gainColor() else lossColor()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            OutlinedButton(
+                onClick = { onOpenSibling(sibling.schemeCode) },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "Open $siblingLabel Plan (#${sibling.schemeCode} · ${sibling.latestNav?.let { FinanceMath.formatNav(it) } ?: "—"})",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarHeatmapCard(years: List<CalendarYearReturn>) {
+    val withReturn = years.filter { it.yearReturnPercent != null }
+    val best = withReturn.maxByOrNull { it.yearReturnPercent!! }
+    val worst = withReturn.minByOrNull { it.yearReturnPercent!! }
+
+    CleanCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Calendar Years & Monthly Heatmap", style = MaterialTheme.typography.titleMedium)
+            if (best != null && worst != null && best.year != worst.year) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricTile(
+                        "Best Year (${best.year}${if (best.isPartialYear) "*" else ""})",
+                        best.yearReturnPercent,
+                        Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        "Worst Year (${worst.year}${if (worst.isPartialYear) "*" else ""})",
+                        worst.yearReturnPercent,
+                        Modifier.weight(1f)
+                    )
+                }
+            }
+            MonthlyReturnHeatmap(years = years)
+            Text(
+                "* Partial calendar year based on available NAV dates. Swipe horizontally to view all months.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(label: String, value: Double?, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+            .padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(3.dp))
         Text(
             value?.let { FinanceMath.formatPercent(it) } ?: "—",
@@ -399,6 +700,30 @@ private fun MetricTile(label: String, value: Double?, modifier: Modifier = Modif
 }
 
 @Composable
+private fun RatioTile(label: String, value: Double?, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+            .padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(3.dp))
+        Text(
+            value?.let { String.format("%.2f", it) } ?: "—",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = when {
+                value == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                value >= 1.0 -> gainColor()
+                value < 0.0 -> lossColor()
+                else -> MaterialTheme.colorScheme.onSurface
+            }
+        )
+    }
+}
+
+@Composable
 private fun InfoTile(label: String, value: String, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
@@ -408,14 +733,14 @@ private fun InfoTile(label: String, value: String, modifier: Modifier = Modifier
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         Spacer(Modifier.height(3.dp))
-        Text(value, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+        Text(value, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 
 @Composable
 private fun RollingReturnsCard(fullHistory: List<NavPoint>) {
-    var selectedWindow by remember { mutableStateOf(com.pankajanand.historicalmf.domain.RollingWindow.ONE_YEAR) }
-    var scrubbed by remember { mutableStateOf<com.pankajanand.historicalmf.domain.RollingReturnPoint?>(null) }
+    var selectedWindow by remember { mutableStateOf(RollingWindow.ONE_YEAR) }
+    var scrubbed by remember { mutableStateOf<RollingReturnPoint?>(null) }
 
     val summary = remember(fullHistory, selectedWindow) {
         FinanceMath.calculateRollingReturns(fullHistory, selectedWindow)
@@ -436,29 +761,25 @@ private fun RollingReturnsCard(fullHistory: List<NavPoint>) {
                 )
             }
 
-            // Window selector (1M / 3M / 6M / 1Y / 3Y / 5Y)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant, androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                com.pankajanand.historicalmf.domain.RollingWindow.entries.forEach { w ->
+                RollingWindow.entries.forEach { w ->
                     val active = w == selectedWindow
                     Surface(
                         onClick = {
                             selectedWindow = w
                             scrubbed = null
                         },
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(7.dp),
+                        shape = RoundedCornerShape(7.dp),
                         color = if (active) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent,
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
+                        Box(modifier = Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
                             Text(
                                 w.label,
                                 style = MaterialTheme.typography.labelMedium,
@@ -487,11 +808,7 @@ private fun RollingReturnsCard(fullHistory: List<NavPoint>) {
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                "${pt.startDate} → ${pt.endDate}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
+                            Text("${pt.startDate} → ${pt.endDate}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                             Text(
                                 FinanceMath.formatPercent(pt.returnPercent),
                                 style = MaterialTheme.typography.labelMedium,
@@ -502,10 +819,7 @@ private fun RollingReturnsCard(fullHistory: List<NavPoint>) {
                     }
                 }
 
-                com.pankajanand.historicalmf.ui.components.RollingReturnsChart(
-                    summary = summary,
-                    onScrub = { scrubbed = it }
-                )
+                RollingReturnsChart(summary = summary, onScrub = { scrubbed = it })
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetricTile("Average", summary.average, Modifier.weight(1f))
@@ -517,11 +831,8 @@ private fun RollingReturnsCard(fullHistory: List<NavPoint>) {
                     MetricTile("Worst (${summary.minPoint.endDate})", summary.min, Modifier.weight(1f))
                 }
 
-                Text(
-                    "Return Distribution (${summary.points.size} rolling windows)",
-                    style = MaterialTheme.typography.labelLarge
-                )
-                com.pankajanand.historicalmf.ui.components.ReturnDistributionBars(buckets = summary.buckets)
+                Text("Return Distribution (${summary.points.size} windows)", style = MaterialTheme.typography.labelLarge)
+                ReturnDistributionBars(buckets = summary.buckets)
             }
         }
     }
@@ -545,5 +856,13 @@ private fun DetailRow(label: String, value: String) {
             )
         }
         HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+private fun formatDuration(days: Long): String {
+    return when {
+        days >= 365L -> String.format("%.1f yr", days / 365.25)
+        days >= 30L -> "${(days / 30.4).toInt().coerceAtLeast(1)} mo"
+        else -> "${days}d"
     }
 }
