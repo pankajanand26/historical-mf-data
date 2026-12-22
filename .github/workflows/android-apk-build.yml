@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.6.0
+          TAG: android-v1.6.1
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.6.0" \
-              --notes "Classifies all 100 raw AMFI category strings (9,240 scheme plans) into official SEBI 2026 mutual fund groups & categories (Equity, Debt, Hybrid, Life Cycle, Other, Solution Oriented, Close Ended/Interval), removes the 600-global/35-per-category ranking caps so every SEBI category shows all ranked funds plus expandable unranked plans, upgrades Explore & Peer Ranking to SEBI categories, and fixes Watchlist Compare (common overlapping date alignment for Base-100 growth, history-aware SchemePickerDialog with point count badges, low-history warning banner, Watchlist quick-add chips, range- and Rf-aware risk ratios, smart default benchmark, and 90d Ulcer Score). Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
+              --title "MF Explorer Android v1.6.1" \
+              --notes "Removes the Freefincal Category Rankings page and its navigation entry points on Home and Explore, along with unused ranking helpers. Keeps SEBI 2026 category filtering in Explore, Watchlist Compare fixes (common-date alignment, history-aware picker, range/Rf metrics), interactive chart tooltips with dotted crosshairs, Drawdown audit/ATH toggle, and per-fund analytics on Scheme Detail & Compare. Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
           fi

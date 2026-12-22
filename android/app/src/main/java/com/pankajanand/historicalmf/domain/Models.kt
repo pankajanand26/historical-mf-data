@@ -166,40 +166,6 @@ data class FreefincalConsistencyResult(
     val downsideProtectionConsistencyPct: Double?
 )
 
-enum class FreefincalSortOption(val label: String) {
-    RETURN_CONSISTENCY("Return Cons %"),
-    DOWNSIDE_PROTECTION("Downside Prot %"),
-    ULCER_SCORE("Ulcer Score %"),
-    CAPTURE_RATIO("Capture Ratio"),
-    UPSIDE_CONSISTENCY("Upside Perf %"),
-    LOWEST_ULCER("Lowest Stress")
-}
-
-data class FreefincalCategoryRankItem(
-    val scheme: Scheme,
-    val normalizedCategory: String,
-    val benchmarkCode: Int,
-    val benchmarkName: String,
-    val dataPoints: Int,
-    val startDate: LocalDate,
-    val endDate: LocalDate,
-    val consistency: FreefincalConsistencyResult?,
-    val capture: FreefincalCaptureResult?,
-    val ulcerScore: FreefincalUlcerScoreResult?,
-    val ulcerIndex: Double?,
-    val maxDrawdown: Double?
-)
-
-/** Full contents of one SEBI category: ranked funds (with history) + unranked plans (needs sync). */
-data class FreefincalCategoryBundle(
-    val info: SebiCategoryInfo,
-    val benchmarkCode: Int,
-    val benchmarkName: String,
-    val totalPlansInCategory: Int,
-    val rankedItems: List<FreefincalCategoryRankItem>,
-    val unrankedSchemes: List<Pair<Scheme, Int>> // (scheme, navPointCount)
-)
-
 data class DrawdownPoint(
     val date: LocalDate,
     val drawdownPercent: Double,

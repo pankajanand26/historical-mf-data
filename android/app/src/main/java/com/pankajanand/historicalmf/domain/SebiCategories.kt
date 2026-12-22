@@ -22,16 +22,6 @@ data class SebiCategoryInfo(
 )
 
 /**
- * Summary of a single SEBI category across the full SQLite catalog (zero hidden funds).
- */
-data class SebiCategorySummary(
-    val info: SebiCategoryInfo,
-    val totalPlans: Int,
-    val withHistoryPlans: Int,
-    val defaultBenchmarkCode: Int
-)
-
-/**
  * Deterministic mapping from all raw AMFI category strings (singular/plural, pre-SEBI legacy,
  * mojibake punctuation, and 2026 Master Circular labels) to official SEBI categories.
  */

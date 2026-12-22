@@ -481,49 +481,6 @@ object FinanceMath {
             plan
         )
 
-    fun sortFreefincalRankings(
-        items: List<FreefincalCategoryRankItem>,
-        sortBy: FreefincalSortOption
-    ): List<FreefincalCategoryRankItem> {
-        return when (sortBy) {
-            FreefincalSortOption.RETURN_CONSISTENCY ->
-                items.sortedWith(
-                    compareByDescending<FreefincalCategoryRankItem> { it.consistency?.returnOutperformanceConsistencyPct ?: -1.0 }
-                        .thenByDescending { it.consistency?.downsideProtectionConsistencyPct ?: -1.0 }
-                )
-            FreefincalSortOption.DOWNSIDE_PROTECTION ->
-                items.sortedWith(
-                    compareByDescending<FreefincalCategoryRankItem> { it.consistency?.downsideProtectionConsistencyPct ?: -1.0 }
-                        .thenByDescending { it.consistency?.returnOutperformanceConsistencyPct ?: -1.0 }
-                )
-            FreefincalSortOption.ULCER_SCORE ->
-                items.sortedWith(
-                    compareByDescending<FreefincalCategoryRankItem> { it.ulcerScore?.ulcerScorePct ?: -1.0 }
-                        .thenByDescending { it.consistency?.returnOutperformanceConsistencyPct ?: -1.0 }
-                )
-            FreefincalSortOption.CAPTURE_RATIO ->
-                items.sortedWith(
-                    compareByDescending<FreefincalCategoryRankItem> {
-                        val c = it.capture
-                        when {
-                            c?.downsideCaptureRatioPct != null && c.downsideCaptureRatioPct < 0.0 -> 1_000.0 + (c.upsideCaptureRatioPct ?: 0.0)
-                            else -> c?.captureRatio ?: -999.0
-                        }
-                    }
-                )
-            FreefincalSortOption.UPSIDE_CONSISTENCY ->
-                items.sortedWith(
-                    compareByDescending<FreefincalCategoryRankItem> { it.consistency?.upsidePerformanceConsistencyPct ?: -1.0 }
-                        .thenByDescending { it.consistency?.returnOutperformanceConsistencyPct ?: -1.0 }
-                )
-            FreefincalSortOption.LOWEST_ULCER ->
-                items.sortedWith(
-                    compareBy<FreefincalCategoryRankItem> { it.ulcerIndex ?: Double.MAX_VALUE }
-                        .thenByDescending { it.consistency?.returnOutperformanceConsistencyPct ?: -1.0 }
-                )
-        }
-    }
-
     fun calculateDrawdownSeries(
         rawPoints: List<NavPoint>,
         baselinePeak: Double? = null
