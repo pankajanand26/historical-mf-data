@@ -1,0 +1,136 @@
+package com.pankajanand.historicalmf
+
+import com.pankajanand.historicalmf.domain.CashFlow
+import com.pankajanand.historicalmf.domain.FinanceMath
+import com.pankajanand.historicalmf.domain.NavPoint
+import com.pankajanand.historicalmf.domain.TimeRange
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+
+class FinanceMathTest {
+
+    @Test
+    fun absoluteReturnAndCagr() {
+        val absRet = FinanceMath.calculateAbsoluteReturn(100.0, 125.0)
+        assertNotNull(absRet)
+        assertEquals(25.0, absRet!!, 1e-6)
+
+        val cagr = FinanceMath.calculateCagr(100.0, 121.0, 731L) // ~2 years
+        assertNotNull(cagr)
+        assertEquals(10.0, cagr!!, 0.1)
+
+        assertNull(FinanceMath.calculateAbsoluteReturn(0.0, 10.0))
+        assertNull(FinanceMath.calculateCagr(100.0, 120.0, 0L))
+    }
+
+    @Test
+    fun xirrMatchesKnownAnnualCompoundReturn() {
+        val flows = listOf(
+            CashFlow(LocalDate.of(2023, 1, 1), -10000.0),
+            CashFlow(LocalDate.of(2025, 1, 1), 12100.0)
+        )
+        val xirr = FinanceMath.calculateXirr(flows)
+        assertNotNull(xirr)
+        assertEquals(10.0, xirr!!, 0.1)
+    }
+
+    @Test
+    fun xirrHandlesNegativeReturnAndEdgeCases() {
+        val lossFlows = listOf(
+            CashFlow(LocalDate.of(2024, 1, 1), -10000.0),
+            CashFlow(LocalDate.of(2025, 1, 1), 8000.0)
+        )
+        val xirr = FinanceMath.calculateXirr(lossFlows)
+        assertNotNull(xirr)
+        assertEquals(-20.0, xirr!!, 0.15)
+
+        // All same sign -> null
+        assertNull(FinanceMath.calculateXirr(listOf(CashFlow(LocalDate.of(2024, 1, 1), -100.0), CashFlow(LocalDate.of(2025, 1, 1), -100.0))))
+        // Single cash flow -> null
+        assertNull(FinanceMath.calculateXirr(listOf(CashFlow(LocalDate.of(2024, 1, 1), -100.0))))
+    }
+
+    @Test
+    fun sipBacktestComputesUnitsAndPositiveGain() {
+        val start = LocalDate.of(2023, 1, 1)
+        val history = (0..24).map { m ->
+            NavPoint(start.plusMonths(m.toLong()), 100.0 + m * 2.0)
+        }
+        val result = FinanceMath.simulateSip(
+            schemeCode = 122639,
+            schemeName = "Test Flexi Cap",
+            rawHistory = history,
+            monthlyAmount = 10000.0,
+            startDate = start,
+            endDate = start.plusMonths(24),
+            annualStepUpPercent = 0.0
+        )
+        assertNotNull(result)
+        assertEquals(25, result!!.installmentsCount)
+        assertEquals(250_000.0, result.totalInvested, 1e-6)
+        assertTrue(result.currentValue > result.totalInvested)
+        assertTrue((result.annualizedReturnPercent ?: 0.0) > 0.0)
+    }
+
+    @Test
+    fun lumpsumBacktestAndProjection() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2021, 1, 1), 50.0),
+            NavPoint(LocalDate.of(2022, 1, 1), 60.0),
+            NavPoint(LocalDate.of(2023, 1, 1), 75.0),
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0)
+        )
+        val res = FinanceMath.simulateLumpsum(
+            schemeCode = 1,
+            schemeName = "Test Fund",
+            rawHistory = history,
+            amount = 50_000.0,
+            startDate = LocalDate.of(2021, 1, 1),
+            endDate = LocalDate.of(2024, 1, 1)
+        )
+        assertNotNull(res)
+        assertEquals(1000.0, res!!.totalUnits, 1e-6)
+        assertEquals(100_000.0, res.currentValue, 1e-6)
+        assertEquals(100.0, res.absoluteReturnPercent, 1e-6)
+        assertEquals(25.99, res.annualizedReturnPercent!!, 0.1)
+
+        val proj = FinanceMath.projectLumpsum(100_000.0, 10.0, 2)
+        assertEquals(121_000.0, proj.estimatedValue, 1e-2)
+    }
+
+    @Test
+    fun riskMetricsAndNormalizationAndRangeFilter() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 3, 1), 120.0),
+            NavPoint(LocalDate.of(2024, 6, 1), 90.0),
+            NavPoint(LocalDate.of(2024, 9, 1), 110.0),
+            NavPoint(LocalDate.of(2024, 12, 1), 130.0)
+        )
+        val risk = FinanceMath.calculateRiskMetrics(history)
+        assertEquals(130.0, risk.periodHigh!!, 1e-6)
+        assertEquals(90.0, risk.periodLow!!, 1e-6)
+        assertEquals(-25.0, risk.maxDrawdown!!, 1e-6) // drop from 120 to 90 = -25%
+        assertNotNull(risk.annualizedVolatility)
+
+        val normalized = FinanceMath.normalizeSeriesTo100(history)
+        assertEquals(100.0, normalized.first().second, 1e-6)
+        assertEquals(130.0, normalized.last().second, 1e-6)
+
+        val sixM = FinanceMath.filterByRange(history, TimeRange.SIX_MONTHS)
+        assertTrue(sixM.size >= 3)
+    }
+
+    @Test
+    fun indianCurrencyFormatting() {
+        assertEquals("₹500", FinanceMath.formatInr(500.0))
+        assertEquals("₹12,345", FinanceMath.formatInr(12345.0))
+        assertEquals("₹1,23,456", FinanceMath.formatInr(123456.0))
+        assertEquals("₹12,34,567.89", FinanceMath.formatInr(1234567.89, 2))
+        assertEquals("-₹1,00,000", FinanceMath.formatInr(-100000.0))
+    }
+}

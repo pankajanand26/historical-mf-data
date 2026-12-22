@@ -1,0 +1,458 @@
+package com.pankajanand.historicalmf.data
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import com.pankajanand.historicalmf.domain.AllocationSlice
+import com.pankajanand.historicalmf.domain.CashFlow
+import com.pankajanand.historicalmf.domain.DbStats
+import com.pankajanand.historicalmf.domain.FinanceMath
+import com.pankajanand.historicalmf.domain.GitHubReleaseInfo
+import com.pankajanand.historicalmf.domain.HoldingSummary
+import com.pankajanand.historicalmf.domain.NavPoint
+import com.pankajanand.historicalmf.domain.PortfolioSummary
+import com.pankajanand.historicalmf.domain.PortfolioTransaction
+import com.pankajanand.historicalmf.domain.Scheme
+import com.pankajanand.historicalmf.domain.SchemeFilter
+import com.pankajanand.historicalmf.domain.TxType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
+class MfRepository(private val context: Context) {
+
+    val dbHelper = MfDatabaseHelper(context)
+    val syncService = MfSyncService()
+
+    private val _dataVersion = MutableStateFlow(0L)
+    val dataVersion: StateFlow<Long> = _dataVersion.asStateFlow()
+
+    private fun notifyChanged() {
+        _dataVersion.value = _dataVersion.value + 1L
+    }
+
+    suspend fun ensureSeedLoaded() = withContext(Dispatchers.IO) {
+        if (!dbHelper.isSeeded()) {
+            loadBundledSeed()
+        }
+    }
+
+    suspend fun loadBundledSeed(): Int = withContext(Dispatchers.IO) {
+        var count = 0
+        context.assets.open("seed_nav.csv").use { input ->
+            count = AmfiCsvParser.parseStream(
+                inputStream = input,
+                onBatch = { batch -> dbHelper.upsertRecords(batch) }
+            )
+        }
+        dbHelper.refreshLatestNavForAllSchemes()
+        dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
+        dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Seed (38 funds, 2019–2026)")
+        dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
+        notifyChanged()
+        count
+    }
+
+    suspend fun resetToBundledSeed(): Int = withContext(Dispatchers.IO) {
+        dbHelper.clearCatalogAndNav()
+        loadBundledSeed()
+    }
+
+    suspend fun searchSchemes(filter: SchemeFilter, limit: Int = 300): List<Scheme> =
+        withContext(Dispatchers.IO) { dbHelper.searchSchemes(filter, limit) }
+
+    suspend fun getSchemeByCode(schemeCode: Int): Scheme? =
+        withContext(Dispatchers.IO) { dbHelper.getSchemeByCode(schemeCode) }
+
+    suspend fun getNavHistory(schemeCode: Int): List<NavPoint> =
+        withContext(Dispatchers.IO) { dbHelper.getNavHistory(schemeCode) }
+
+    suspend fun getNavOnOrAfterDate(schemeCode: Int, date: LocalDate): Pair<LocalDate, Double>? =
+        withContext(Dispatchers.IO) { dbHelper.getNavOnOrAfterDate(schemeCode, date) }
+
+    suspend fun getDistinctCategories(): List<String> =
+        withContext(Dispatchers.IO) { dbHelper.getDistinctCategories() }
+
+    suspend fun getDistinctAmcs(): List<String> =
+        withContext(Dispatchers.IO) { dbHelper.getDistinctAmcs() }
+
+    suspend fun getWatchlistSchemes(): List<Scheme> =
+        withContext(Dispatchers.IO) { dbHelper.getWatchlistSchemes() }
+
+    suspend fun toggleWatchlist(schemeCode: Int): Boolean = withContext(Dispatchers.IO) {
+        val result = dbHelper.toggleWatchlist(schemeCode)
+        notifyChanged()
+        result
+    }
+
+    suspend fun getCompareSchemes(): List<Scheme> =
+        withContext(Dispatchers.IO) { dbHelper.getCompareSchemes() }
+
+    suspend fun toggleCompare(schemeCode: Int): Pair<Boolean, String?> = withContext(Dispatchers.IO) {
+        val res = dbHelper.toggleCompare(schemeCode)
+        notifyChanged()
+        res
+    }
+
+    suspend fun clearCompareList() = withContext(Dispatchers.IO) {
+        dbHelper.clearCompareList()
+        notifyChanged()
+    }
+
+    suspend fun getAllTransactions(): List<PortfolioTransaction> =
+        withContext(Dispatchers.IO) { dbHelper.getAllTransactions() }
+
+    suspend fun addTransaction(tx: PortfolioTransaction): Long = withContext(Dispatchers.IO) {
+        val id = dbHelper.insertTransaction(tx)
+        notifyChanged()
+        id
+    }
+
+    suspend fun deleteTransaction(id: Long) = withContext(Dispatchers.IO) {
+        dbHelper.deleteTransaction(id)
+        notifyChanged()
+    }
+
+    suspend fun getDbStats(): DbStats =
+        withContext(Dispatchers.IO) { dbHelper.getDbStats() }
+
+    suspend fun checkLatestGitHubRelease(): GitHubReleaseInfo =
+        syncService.fetchLatestGitHubRelease()
+
+    suspend fun syncLatestDayFromGitHub(onProgress: (String) -> Unit): Pair<LocalDate, Int> =
+        withContext(Dispatchers.IO) {
+            val today = LocalDate.now()
+            val affectedSchemes = HashSet<Int>()
+            for (daysBack in 0..7) {
+                val target = today.minusDays(daysBack.toLong())
+                onProgress("Checking $target on GitHub...")
+                val count = syncService.fetchDailyCsvFromGitHub(target) { batch ->
+                    batch.forEach { affectedSchemes.add(it.schemeCode) }
+                    dbHelper.upsertRecords(batch)
+                }
+                if (count != null && count > 0) {
+                    onProgress("Updating latest NAV index...")
+                    dbHelper.refreshLatestNavForSchemes(affectedSchemes)
+                    dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
+                    dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "GitHub Daily CSV ($target)")
+                    notifyChanged()
+                    return@withContext target to count
+                }
+            }
+            throw IllegalStateException("No daily CSV found in the last 7 days on GitHub.")
+        }
+
+    suspend fun syncRecentDaysFromGitHub(
+        days: Int,
+        onProgress: (String, Float) -> Unit
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val today = LocalDate.now()
+        val affectedSchemes = HashSet<Int>()
+        var filesSynced = 0
+        var rowsSynced = 0
+        for (i in 0 until days) {
+            val target = today.minusDays(i.toLong())
+            onProgress("Fetching $target (${i + 1}/$days)...", (i + 1).toFloat() / days.toFloat())
+            val count = try {
+                syncService.fetchDailyCsvFromGitHub(target) { batch ->
+                    batch.forEach { affectedSchemes.add(it.schemeCode) }
+                    dbHelper.upsertRecords(batch)
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (count != null && count > 0) {
+                filesSynced++
+                rowsSynced += count
+            }
+        }
+        onProgress("Updating latest NAV cache...", 1f)
+        dbHelper.refreshLatestNavForSchemes(affectedSchemes)
+        dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
+        dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "GitHub CSV Backfill ($filesSynced days)")
+        notifyChanged()
+        filesSynced to rowsSynced
+    }
+
+    suspend fun syncLiveAmfi(onProgress: (String) -> Unit): Int = withContext(Dispatchers.IO) {
+        onProgress("Downloading AMFI NAVAll.txt...")
+        val affectedSchemes = HashSet<Int>()
+        val count = syncService.fetchLiveAmfiNavAll { batch ->
+            batch.forEach { affectedSchemes.add(it.schemeCode) }
+            dbHelper.upsertRecords(batch)
+        }
+        onProgress("Updating latest NAV index...")
+        dbHelper.refreshLatestNavForSchemes(affectedSchemes)
+        dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
+        dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Live AMFI NAVAll.txt")
+        notifyChanged()
+        count
+    }
+
+    suspend fun syncSchemeFullHistory(schemeCode: Int): Int = withContext(Dispatchers.IO) {
+        val response = syncService.fetchFullHistoryFromMfApi(schemeCode)
+        if (response.points.isEmpty()) {
+            throw IllegalStateException("No historical NAV records returned for scheme $schemeCode")
+        }
+        dbHelper.upsertNavHistoryForScheme(
+            schemeCode = schemeCode,
+            points = response.points,
+            schemeName = response.schemeName.ifBlank { null },
+            amc = response.amc.ifBlank { null },
+            category = response.category.ifBlank { null }
+        )
+        dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
+        notifyChanged()
+        response.points.size
+    }
+
+    suspend fun downloadAndImportFullRelease(
+        release: GitHubReleaseInfo,
+        isCancelled: () -> Boolean,
+        onProgress: (String, Float?) -> Unit
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val tempDir = File(context.cacheDir, "mf_import").apply { mkdirs() }
+        val tarGz = File(tempDir, "funds.db.tar.gz")
+        val extracted = File(tempDir, "funds.db")
+        try {
+            syncService.downloadAndExtractReleaseDb(
+                downloadUrl = release.downloadUrl,
+                expectedBytes = release.assetSizeBytes,
+                tempTarGzFile = tarGz,
+                extractedDbFile = extracted,
+                isCancelled = isCancelled,
+                onProgress = onProgress
+            )
+            onProgress("Merging funds.db into local storage...", 0.9f)
+            val result = dbHelper.importFromExternalFundsDb(extracted) { msg ->
+                onProgress(msg, 0.95f)
+            }
+            dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
+            dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "GitHub Release ${release.tagName}")
+            notifyChanged()
+            result
+        } finally {
+            tarGz.delete()
+            extracted.delete()
+        }
+    }
+
+    suspend fun importLocalUri(uri: Uri, displayName: String, onProgress: (String) -> Unit): String =
+        withContext(Dispatchers.IO) {
+            val lower = displayName.lowercase()
+            val tempDir = File(context.cacheDir, "mf_import").apply { mkdirs() }
+            when {
+                lower.endsWith(".csv") || lower.endsWith(".txt") -> {
+                    onProgress("Parsing $displayName...")
+                    val affected = HashSet<Int>()
+                    val count = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        AmfiCsvParser.parseStream(stream, { batch ->
+                            batch.forEach { affected.add(it.schemeCode) }
+                            dbHelper.upsertRecords(batch)
+                        })
+                    } ?: throw IllegalStateException("Could not open selected file")
+                    dbHelper.refreshLatestNavForSchemes(affected)
+                    dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
+                    dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Imported CSV ($displayName)")
+                    notifyChanged()
+                    "Imported $count NAV records from $displayName"
+                }
+                lower.endsWith(".gz") || lower.endsWith(".tgz") -> {
+                    val extracted = File(tempDir, "local_funds.db")
+                    try {
+                        onProgress("Extracting $displayName...")
+                        val ok = context.contentResolver.openInputStream(uri)?.use { stream ->
+                            AmfiCsvParser.extractDbFromTarGz(stream, extracted)
+                        } ?: false
+                        if (!ok) throw IllegalStateException("No .db file found in archive")
+                        val (s, n) = dbHelper.importFromExternalFundsDb(extracted, onProgress)
+                        dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
+                        dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Imported Archive ($displayName)")
+                        notifyChanged()
+                        "Imported $s schemes and $n NAV rows"
+                    } finally {
+                        extracted.delete()
+                    }
+                }
+                lower.endsWith(".db") || lower.endsWith(".sqlite") -> {
+                    val localCopy = File(tempDir, "local_import.db")
+                    try {
+                        onProgress("Copying $displayName...")
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(localCopy).use { output -> input.copyTo(output) }
+                        } ?: throw IllegalStateException("Could not open selected file")
+                        val (s, n) = dbHelper.importFromExternalFundsDb(localCopy, onProgress)
+                        dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
+                        dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Imported DB ($displayName)")
+                        notifyChanged()
+                        "Imported $s schemes and $n NAV rows"
+                    } finally {
+                        localCopy.delete()
+                    }
+                }
+                else -> throw IllegalArgumentException("Unsupported file type: $displayName. Choose a .csv, .txt, .db, or .tar.gz file.")
+            }
+        }
+
+    suspend fun computePortfolioSummary(): PortfolioSummary = withContext(Dispatchers.IO) {
+        val txs = dbHelper.getAllTransactions().sortedWith(compareBy({ it.date }, { it.id }))
+        if (txs.isEmpty()) return@withContext PortfolioSummary()
+
+        val grouped = txs.groupBy { it.schemeCode }
+        val holdings = mutableListOf<HoldingSummary>()
+        val portfolioCashFlows = mutableListOf<CashFlow>()
+        var totalRealized = 0.0
+
+        val today = LocalDate.now()
+
+        for ((code, schemeTxs) in grouped) {
+            val scheme = dbHelper.getSchemeByCode(code)
+            var unitsHeld = 0.0
+            var avgCostNav = 0.0
+            var realizedForScheme = 0.0
+            val schemeFlows = mutableListOf<CashFlow>()
+
+            for (tx in schemeTxs) {
+                if (tx.txType == TxType.BUY) {
+                    val totalCostBefore = unitsHeld * avgCostNav
+                    val newUnits = unitsHeld + tx.units
+                    avgCostNav = if (newUnits > 0) (totalCostBefore + tx.amount) / newUnits else 0.0
+                    unitsHeld = newUnits
+                    val flow = CashFlow(tx.date, -tx.amount)
+                    schemeFlows.add(flow)
+                    portfolioCashFlows.add(flow)
+                } else {
+                    val sellUnits = minOf(tx.units, unitsHeld)
+                    realizedForScheme += (tx.nav - avgCostNav) * sellUnits
+                    unitsHeld = (unitsHeld - sellUnits).coerceAtLeast(0.0)
+                    if (unitsHeld < 1e-6) {
+                        unitsHeld = 0.0
+                        avgCostNav = 0.0
+                    }
+                    val flow = CashFlow(tx.date, tx.amount)
+                    schemeFlows.add(flow)
+                    portfolioCashFlows.add(flow)
+                }
+            }
+
+            totalRealized += realizedForScheme
+
+            if (unitsHeld > 1e-6) {
+                val latestNav = scheme?.latestNav ?: schemeTxs.last().nav
+                val prevNav = scheme?.prevNav
+                val currentVal = unitsHeld * latestNav
+                val investedVal = unitsHeld * avgCostNav
+                val unrealized = currentVal - investedVal
+                val unrealizedPct = if (investedVal > 0) (unrealized / investedVal) * 100.0 else 0.0
+                val dayChange = if (prevNav != null && prevNav > 0) unitsHeld * (latestNav - prevNav) else 0.0
+
+                val valuationDate = scheme?.latestDate?.let {
+                    try { LocalDate.parse(it) } catch (_: Exception) { today }
+                } ?: today
+
+                val flowsWithCurrent = schemeFlows + CashFlow(valuationDate, currentVal)
+                val xirr = FinanceMath.calculateXirr(flowsWithCurrent)
+
+                holdings.add(
+                    HoldingSummary(
+                        schemeCode = code,
+                        schemeName = scheme?.schemeName ?: "Scheme #$code",
+                        amc = scheme?.shortAmc ?: "Other AMC",
+                        category = scheme?.shortCategory ?: "Other",
+                        unitsHeld = unitsHeld,
+                        avgBuyNav = avgCostNav,
+                        latestNav = latestNav,
+                        prevNav = prevNav,
+                        latestDate = scheme?.latestDate,
+                        investedValue = investedVal,
+                        currentValue = currentVal,
+                        unrealizedPnl = unrealized,
+                        unrealizedPnlPercent = unrealizedPct,
+                        realizedPnl = realizedForScheme,
+                        dayChangeValue = dayChange,
+                        xirrPercent = xirr
+                    )
+                )
+            }
+        }
+
+        val totalInvested = holdings.sumOf { it.investedValue }
+        val totalCurrent = holdings.sumOf { it.currentValue }
+        val totalUnrealized = totalCurrent - totalInvested
+        val totalUnrealizedPct = if (totalInvested > 0) (totalUnrealized / totalInvested) * 100.0 else 0.0
+        val totalDayChange = holdings.sumOf { it.dayChangeValue }
+        val prevTotalVal = totalCurrent - totalDayChange
+        val totalDayChangePct = if (prevTotalVal > 0) (totalDayChange / prevTotalVal) * 100.0 else 0.0
+
+        val allFlowsWithCurrent = if (totalCurrent > 0) {
+            portfolioCashFlows + CashFlow(today, totalCurrent)
+        } else {
+            portfolioCashFlows
+        }
+        val portfolioXirr = FinanceMath.calculateXirr(allFlowsWithCurrent)
+
+        val categoryAllocation = buildAllocation(holdings, totalCurrent) { it.category }
+        val amcAllocation = buildAllocation(holdings, totalCurrent) { it.amc }
+
+        PortfolioSummary(
+            totalInvested = totalInvested,
+            currentValue = totalCurrent,
+            unrealizedPnl = totalUnrealized,
+            unrealizedPnlPercent = totalUnrealizedPct,
+            realizedPnl = totalRealized,
+            dayChangeValue = totalDayChange,
+            dayChangePercent = totalDayChangePct,
+            xirrPercent = portfolioXirr,
+            holdings = holdings.sortedByDescending { it.currentValue },
+            categoryAllocation = categoryAllocation,
+            amcAllocation = amcAllocation
+        )
+    }
+
+    private fun buildAllocation(
+        holdings: List<HoldingSummary>,
+        totalCurrent: Double,
+        keySelector: (HoldingSummary) -> String
+    ): List<AllocationSlice> {
+        if (totalCurrent <= 0) return emptyList()
+        return holdings
+            .groupBy(keySelector)
+            .map { (k, list) ->
+                val v = list.sumOf { it.currentValue }
+                AllocationSlice(label = k, value = v, percent = (v / totalCurrent) * 100.0)
+            }
+            .sortedByDescending { it.value }
+    }
+
+    fun exportTransactionsCsv(txs: List<PortfolioTransaction>): String {
+        val sb = StringBuilder()
+        sb.appendLine("id,scheme_code,scheme_name,type,date,amount_inr,nav,units,notes")
+        for (t in txs) {
+            val safeName = t.schemeName.replace("\"", "\"\"")
+            val safeNotes = t.notes.replace("\"", "\"\"")
+            sb.appendLine(
+                "${t.id},${t.schemeCode},\"$safeName\",${t.txType.name},${t.date},${t.amount},${t.nav},${t.units},\"$safeNotes\""
+            )
+        }
+        return sb.toString()
+    }
+
+    fun isOnWifi(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    private fun nowTimestamp(): String =
+        LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm"))
+}

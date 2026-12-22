@@ -1,0 +1,375 @@
+package com.pankajanand.historicalmf.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.pankajanand.historicalmf.data.MfRepository
+import com.pankajanand.historicalmf.domain.FinanceMath
+import com.pankajanand.historicalmf.domain.NavPoint
+import com.pankajanand.historicalmf.domain.ReturnsSummary
+import com.pankajanand.historicalmf.domain.RiskMetrics
+import com.pankajanand.historicalmf.domain.Scheme
+import com.pankajanand.historicalmf.domain.SchemeFilter
+import com.pankajanand.historicalmf.domain.TimeRange
+import com.pankajanand.historicalmf.ui.components.NormalizedCompareChart
+import com.pankajanand.historicalmf.ui.components.RangeSelectorRow
+import com.pankajanand.historicalmf.ui.components.SchemePickerDialog
+import com.pankajanand.historicalmf.ui.theme.gainColor
+import com.pankajanand.historicalmf.ui.theme.lossColor
+import kotlinx.coroutines.launch
+
+private data class CompareFundAnalytics(
+    val scheme: Scheme,
+    val history: List<NavPoint>,
+    val returns: ReturnsSummary,
+    val risk: RiskMetrics
+)
+
+@Composable
+fun WatchlistCompareScreen(
+    repository: MfRepository,
+    onOpenScheme: (Int) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val dataVersion by repository.dataVersion.collectAsState()
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var watchlist by remember { mutableStateOf<List<Scheme>>(emptyList()) }
+    var compareList by remember { mutableStateOf<List<Scheme>>(emptyList()) }
+    var allSchemes by remember { mutableStateOf<List<Scheme>>(emptyList()) }
+    var compareAnalytics by remember { mutableStateOf<List<CompareFundAnalytics>>(emptyList()) }
+    var compareRange by remember { mutableStateOf(TimeRange.THREE_YEARS) }
+    var showAddComparePicker by remember { mutableStateOf(false) }
+
+    LaunchedEffect(dataVersion) {
+        watchlist = repository.getWatchlistSchemes()
+        compareList = repository.getCompareSchemes()
+        allSchemes = repository.searchSchemes(SchemeFilter(), limit = 500)
+        compareAnalytics = compareList.map { s ->
+            val hist = repository.getNavHistory(s.schemeCode)
+            CompareFundAnalytics(
+                scheme = s,
+                history = hist,
+                returns = FinanceMath.calculateReturnsSummary(hist),
+                risk = FinanceMath.calculateRiskMetrics(hist)
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp) {
+            Column {
+                Text(
+                    "Watchlist & Compare",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+                TabRow(selectedTabIndex = selectedTab) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = { Text("Saved (${watchlist.size})") }
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = { Text("Compare (${compareList.size}/4)") }
+                    )
+                }
+            }
+        }
+
+        if (selectedTab == 0) {
+            if (watchlist.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Your watchlist is empty", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Tap the bookmark icon on any mutual fund in Explore to track it here.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(watchlist, key = { it.schemeCode }) { scheme ->
+                        SchemeCard(
+                            scheme = scheme,
+                            onClick = { onOpenScheme(scheme.schemeCode) },
+                            onToggleWatchlist = {
+                                scope.launch {
+                                    repository.toggleWatchlist(scheme.schemeCode)
+                                    onShowMessage("Removed from Watchlist")
+                                }
+                            },
+                            onToggleCompare = {
+                                scope.launch {
+                                    val (added, err) = repository.toggleCompare(scheme.schemeCode)
+                                    onShowMessage(err ?: if (added) "Added to Compare" else "Removed from Compare")
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { showAddComparePicker = true },
+                        enabled = compareList.size < 4,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add Fund (${compareList.size}/4)")
+                    }
+                    if (compareList.isNotEmpty()) {
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                repository.clearCompareList()
+                                onShowMessage("Compare list cleared")
+                            }
+                        }) {
+                            Text("Clear")
+                        }
+                    }
+                }
+
+                if (compareAnalytics.isEmpty()) {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("Compare up to 4 mutual funds", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "View normalized Base-100 growth curves, trailing returns, CAGR, volatility, and max drawdown side by side.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    // Normalized growth chart
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text("Normalized Growth (Base 100)", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(10.dp))
+                            val normalized = remember(compareAnalytics, compareRange) {
+                                compareAnalytics.map { item ->
+                                    val filtered = FinanceMath.filterByRange(item.history, compareRange)
+                                    item.scheme.schemeName to FinanceMath.normalizeSeriesTo100(filtered)
+                                }
+                            }
+                            NormalizedCompareChart(seriesList = normalized)
+                            Spacer(Modifier.height(10.dp))
+                            RangeSelectorRow(selected = compareRange, onSelect = { compareRange = it })
+                        }
+                    }
+
+                    // Selected fund chips with remove
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        compareList.forEach { s ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        s.schemeName.take(20),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                    IconButton(
+                                        onClick = { scope.launch { repository.toggleCompare(s.schemeCode) } },
+                                        modifier = Modifier.padding(0.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Remove")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Side-by-side comparison table
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .padding(16.dp)
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            Text("Side-by-Side Comparison", style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(10.dp))
+                            val labelW = 115.dp
+                            val colW = 135.dp
+
+                            Row(Modifier.padding(vertical = 6.dp)) {
+                                Text("Metric", Modifier.width(labelW), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                compareAnalytics.forEach { a ->
+                                    TextButton(
+                                        onClick = { onOpenScheme(a.scheme.schemeCode) },
+                                        modifier = Modifier.width(colW),
+                                        contentPadding = PaddingValues(horizontal = 4.dp)
+                                    ) {
+                                        Text(
+                                            a.scheme.schemeName,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            HorizontalDivider()
+                            CompareRow("Latest NAV", compareAnalytics.map { it.scheme.latestNav?.let { n -> FinanceMath.formatNav(n) } ?: "—" }, labelW, colW)
+                            ComparePctRow("1D Change", compareAnalytics.map { it.scheme.dayChangePercent }, labelW, colW)
+                            ComparePctRow("1M Return", compareAnalytics.map { it.returns.oneMonth }, labelW, colW)
+                            ComparePctRow("3M Return", compareAnalytics.map { it.returns.threeMonths }, labelW, colW)
+                            ComparePctRow("6M Return", compareAnalytics.map { it.returns.sixMonths }, labelW, colW)
+                            ComparePctRow("1Y Return", compareAnalytics.map { it.returns.oneYear }, labelW, colW)
+                            ComparePctRow("3Y CAGR", compareAnalytics.map { it.returns.threeYearsCagr }, labelW, colW)
+                            ComparePctRow("5Y CAGR", compareAnalytics.map { it.returns.fiveYearsCagr }, labelW, colW)
+                            ComparePctRow("MAX Return", compareAnalytics.map { it.returns.maxReturn }, labelW, colW)
+                            CompareRow("Volatility", compareAnalytics.map { it.risk.annualizedVolatility?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
+                            CompareRow("Max Drawdown", compareAnalytics.map { it.risk.maxDrawdown?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
+                            CompareRow("Plan", compareAnalytics.map { it.scheme.plan }, labelW, colW)
+                            CompareRow("Option", compareAnalytics.map { it.scheme.optionType }, labelW, colW)
+                            CompareRow("AMC", compareAnalytics.map { it.scheme.shortAmc }, labelW, colW)
+                            CompareRow("Category", compareAnalytics.map { it.scheme.shortCategory }, labelW, colW)
+                            CompareRow("Code", compareAnalytics.map { "#${it.scheme.schemeCode}" }, labelW, colW)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddComparePicker) {
+        SchemePickerDialog(
+            title = "Add Fund to Compare",
+            schemes = allSchemes,
+            onDismiss = { showAddComparePicker = false },
+            onSelect = { scheme ->
+                scope.launch {
+                    val (added, err) = repository.toggleCompare(scheme.schemeCode)
+                    onShowMessage(err ?: if (added) "Added ${scheme.schemeName}" else "Removed from Compare")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun CompareRow(label: String, values: List<String>, labelW: androidx.compose.ui.unit.Dp, colW: androidx.compose.ui.unit.Dp) {
+    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.width(labelW), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        values.forEach { v ->
+            Text(v, Modifier.width(colW).padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+}
+
+@Composable
+private fun ComparePctRow(label: String, values: List<Double?>, labelW: androidx.compose.ui.unit.Dp, colW: androidx.compose.ui.unit.Dp) {
+    Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.width(labelW), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        values.forEach { v ->
+            Text(
+                v?.let { FinanceMath.formatPercent(it) } ?: "—",
+                Modifier.width(colW).padding(horizontal = 4.dp),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = when {
+                    v == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                    v >= 0 -> gainColor()
+                    else -> lossColor()
+                }
+            )
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+}

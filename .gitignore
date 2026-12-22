@@ -4,3 +4,19 @@ src/amfi/__pycache__/db_util.cpython-313.pyc
 funds.db-journal
 funds.db.tar.gz
 src/SQLite.sql
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/.cxx/
+android/local.properties
+android/.idea/
+android/*.iml
+android/captures/
+android/.externalNativeBuild/
+android/*.jks
+android/*.keystore
+android/*.apk
+android/*.aab
+android/google-services.json

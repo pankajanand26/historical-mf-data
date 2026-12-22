@@ -1,0 +1,230 @@
+package com.pankajanand.historicalmf.domain
+
+import java.time.LocalDate
+
+data class Scheme(
+    val schemeCode: Int,
+    val schemeName: String,
+    val amc: String = "",
+    val category: String = "",
+    val plan: String = "",
+    val optionType: String = "",
+    val isinPayout: String = "",
+    val isinReinvestment: String = "",
+    val latestNav: Double? = null,
+    val latestDate: String? = null,
+    val prevNav: Double? = null,
+    val isWatchlisted: Boolean = false,
+    val isCompared: Boolean = false
+) {
+    val dayChangePercent: Double?
+        get() {
+            val curr = latestNav ?: return null
+            val prev = prevNav ?: return null
+            if (prev <= 0.0) return null
+            return ((curr - prev) / prev) * 100.0
+        }
+
+    val dayChangeAbsolute: Double?
+        get() {
+            val curr = latestNav ?: return null
+            val prev = prevNav ?: return null
+            return curr - prev
+        }
+
+    val shortCategory: String
+        get() = category
+            .replace("Open Ended Schemes", "")
+            .replace("Close Ended Schemes", "Close Ended")
+            .replace("Interval Fund Schemes", "Interval")
+            .replace("(", "")
+            .replace(")", "")
+            .trim()
+            .ifBlank { "Other" }
+
+    val shortAmc: String
+        get() = amc.replace("Mutual Fund", "").trim().ifBlank { "Other AMC" }
+}
+
+data class NavPoint(
+    val date: LocalDate,
+    val nav: Double
+)
+
+enum class TimeRange(val label: String, val months: Long?) {
+    ONE_MONTH("1M", 1),
+    THREE_MONTHS("3M", 3),
+    SIX_MONTHS("6M", 6),
+    ONE_YEAR("1Y", 12),
+    THREE_YEARS("3Y", 36),
+    FIVE_YEARS("5Y", 60),
+    MAX("MAX", null)
+}
+
+enum class SortOption(val label: String) {
+    NAME_ASC("Name (A–Z)"),
+    NAV_DESC("Highest NAV"),
+    DAY_CHANGE_DESC("Top Gainers (1D)"),
+    DAY_CHANGE_ASC("Top Losers (1D)"),
+    CODE_ASC("Scheme Code")
+}
+
+data class SchemeFilter(
+    val query: String = "",
+    val plan: String = "All",
+    val optionType: String = "All",
+    val category: String = "All",
+    val amc: String = "All",
+    val sort: SortOption = SortOption.NAME_ASC
+) {
+    val activeFilterCount: Int
+        get() = listOf(plan != "All", optionType != "All", category != "All", amc != "All").count { it }
+}
+
+data class ReturnsSummary(
+    val oneMonth: Double? = null,
+    val threeMonths: Double? = null,
+    val sixMonths: Double? = null,
+    val oneYear: Double? = null,
+    val threeYearsCagr: Double? = null,
+    val fiveYearsCagr: Double? = null,
+    val maxReturn: Double? = null,
+    val maxIsAnnualized: Boolean = false
+)
+
+data class RiskMetrics(
+    val periodHigh: Double? = null,
+    val periodLow: Double? = null,
+    val annualizedVolatility: Double? = null,
+    val maxDrawdown: Double? = null
+)
+
+data class CashFlow(
+    val date: LocalDate,
+    val amount: Double // negative for investment outflow, positive for redemption / current value inflow
+)
+
+data class SimulationPoint(
+    val date: LocalDate,
+    val invested: Double,
+    val value: Double
+)
+
+data class InvestmentSimulationResult(
+    val schemeCode: Int,
+    val schemeName: String,
+    val totalInvested: Double,
+    val currentValue: Double,
+    val absoluteGain: Double,
+    val absoluteReturnPercent: Double,
+    val annualizedReturnPercent: Double?, // XIRR for SIP, CAGR for Lumpsum
+    val totalUnits: Double,
+    val averageNav: Double,
+    val installmentsCount: Int,
+    val effectiveStartDate: LocalDate,
+    val effectiveEndDate: LocalDate,
+    val series: List<SimulationPoint>
+)
+
+data class ProjectionResult(
+    val totalInvested: Double,
+    val estimatedValue: Double,
+    val estimatedGain: Double,
+    val series: List<SimulationPoint>
+)
+
+enum class TxType(val label: String) {
+    BUY("BUY"),
+    SELL("SELL")
+}
+
+data class PortfolioTransaction(
+    val id: Long = 0,
+    val schemeCode: Int,
+    val schemeName: String = "",
+    val txType: TxType,
+    val date: LocalDate,
+    val amount: Double,
+    val nav: Double,
+    val units: Double,
+    val notes: String = ""
+)
+
+data class HoldingSummary(
+    val schemeCode: Int,
+    val schemeName: String,
+    val amc: String,
+    val category: String,
+    val unitsHeld: Double,
+    val avgBuyNav: Double,
+    val latestNav: Double,
+    val prevNav: Double?,
+    val latestDate: String?,
+    val investedValue: Double,
+    val currentValue: Double,
+    val unrealizedPnl: Double,
+    val unrealizedPnlPercent: Double,
+    val realizedPnl: Double,
+    val dayChangeValue: Double,
+    val xirrPercent: Double?
+)
+
+data class AllocationSlice(
+    val label: String,
+    val value: Double,
+    val percent: Double
+)
+
+data class PortfolioSummary(
+    val totalInvested: Double = 0.0,
+    val currentValue: Double = 0.0,
+    val unrealizedPnl: Double = 0.0,
+    val unrealizedPnlPercent: Double = 0.0,
+    val realizedPnl: Double = 0.0,
+    val dayChangeValue: Double = 0.0,
+    val dayChangePercent: Double = 0.0,
+    val xirrPercent: Double? = null,
+    val holdings: List<HoldingSummary> = emptyList(),
+    val categoryAllocation: List<AllocationSlice> = emptyList(),
+    val amcAllocation: List<AllocationSlice> = emptyList()
+)
+
+data class DbStats(
+    val schemeCount: Int = 0,
+    val navRowCount: Int = 0,
+    val amcCount: Int = 0,
+    val categoryCount: Int = 0,
+    val earliestDate: String? = null,
+    val latestDate: String? = null,
+    val dbSizeBytes: Long = 0L,
+    val lastSyncTime: String? = null,
+    val dataSource: String = "Offline seed"
+)
+
+data class GitHubReleaseInfo(
+    val tagName: String,
+    val publishedAt: String,
+    val assetName: String,
+    val assetSizeBytes: Long,
+    val downloadUrl: String
+)
+
+data class ParsedNavRecord(
+    val schemeCode: Int,
+    val schemeName: String,
+    val amc: String,
+    val category: String,
+    val plan: String,
+    val optionType: String,
+    val isinPayout: String,
+    val isinReinvestment: String,
+    val nav: Double,
+    val date: String // YYYY-MM-DD
+)
+
+sealed interface SyncStatus {
+    data object Idle : SyncStatus
+    data class Running(val message: String, val progress: Float? = null) : SyncStatus
+    data class Success(val message: String) : SyncStatus
+    data class Error(val message: String) : SyncStatus
+}

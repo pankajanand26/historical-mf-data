@@ -1,0 +1,432 @@
+package com.pankajanand.historicalmf.domain
+
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.sqrt
+
+object FinanceMath {
+
+    fun calculateAbsoluteReturn(startNav: Double, endNav: Double): Double? {
+        if (startNav <= 0.0 || endNav < 0.0) return null
+        return ((endNav - startNav) / startNav) * 100.0
+    }
+
+    fun calculateCagr(startNav: Double, endNav: Double, days: Long): Double? {
+        if (startNav <= 0.0 || endNav <= 0.0 || days <= 0L) return null
+        val years = days / 365.25
+        return ((endNav / startNav).pow(1.0 / years) - 1.0) * 100.0
+    }
+
+    fun filterByRange(points: List<NavPoint>, range: TimeRange): List<NavPoint> {
+        if (points.isEmpty()) return emptyList()
+        val sorted = points.sortedBy { it.date }
+        val months = range.months ?: return sorted
+        val cutoff = sorted.last().date.minusMonths(months)
+        val filtered = sorted.filter { !it.date.isBefore(cutoff) }
+        return if (filtered.size >= 2) filtered else sorted.takeLast(minOf(2, sorted.size))
+    }
+
+    fun calculatePeriodReturn(points: List<NavPoint>, months: Long): Pair<Double, Long>? {
+        if (points.size < 2) return null
+        val end = points.last()
+        val targetDate = end.date.minusMonths(months)
+        // Find the closest point at or just before targetDate, or earliest point if history is slightly shorter
+        val startCandidate = points.lastOrNull { !it.date.isAfter(targetDate) } ?: return null
+        val days = ChronoUnit.DAYS.between(startCandidate.date, end.date)
+        if (days <= 0L) return null
+        val pct = if (months > 12L) {
+            calculateCagr(startCandidate.nav, end.nav, days)
+        } else {
+            calculateAbsoluteReturn(startCandidate.nav, end.nav)
+        } ?: return null
+        return pct to days
+    }
+
+    fun calculateReturnsSummary(rawPoints: List<NavPoint>): ReturnsSummary {
+        val points = rawPoints.sortedBy { it.date }
+        if (points.size < 2) return ReturnsSummary()
+
+        val first = points.first()
+        val last = points.last()
+        val totalDays = ChronoUnit.DAYS.between(first.date, last.date)
+        val maxIsAnnualized = totalDays >= 365L
+        val maxReturn = if (maxIsAnnualized) {
+            calculateCagr(first.nav, last.nav, totalDays)
+        } else {
+            calculateAbsoluteReturn(first.nav, last.nav)
+        }
+
+        return ReturnsSummary(
+            oneMonth = calculatePeriodReturn(points, 1)?.first,
+            threeMonths = calculatePeriodReturn(points, 3)?.first,
+            sixMonths = calculatePeriodReturn(points, 6)?.first,
+            oneYear = calculatePeriodReturn(points, 12)?.first,
+            threeYearsCagr = calculatePeriodReturn(points, 36)?.first,
+            fiveYearsCagr = calculatePeriodReturn(points, 60)?.first,
+            maxReturn = maxReturn,
+            maxIsAnnualized = maxIsAnnualized
+        )
+    }
+
+    fun calculateRiskMetrics(rawPoints: List<NavPoint>): RiskMetrics {
+        val points = rawPoints.sortedBy { it.date }
+        if (points.isEmpty()) return RiskMetrics()
+
+        var high = Double.MIN_VALUE
+        var low = Double.MAX_VALUE
+        var peak = points.first().nav
+        var maxDrawdown = 0.0
+
+        for (p in points) {
+            if (p.nav > high) high = p.nav
+            if (p.nav < low) low = p.nav
+            if (p.nav > peak) peak = p.nav
+            if (peak > 0.0) {
+                val dd = ((p.nav - peak) / peak) * 100.0
+                if (dd < maxDrawdown) maxDrawdown = dd
+            }
+        }
+
+        var volatility: Double? = null
+        if (points.size >= 5) {
+            val logReturns = ArrayList<Double>(points.size - 1)
+            val dayGaps = ArrayList<Long>(points.size - 1)
+            for (i in 1 until points.size) {
+                val prev = points[i - 1]
+                val curr = points[i]
+                val gap = ChronoUnit.DAYS.between(prev.date, curr.date)
+                if (prev.nav > 0.0 && curr.nav > 0.0 && gap > 0L) {
+                    logReturns.add(ln(curr.nav / prev.nav))
+                    dayGaps.add(gap)
+                }
+            }
+            if (logReturns.size >= 4) {
+                val mean = logReturns.average()
+                val variance = logReturns.sumOf { (it - mean).pow(2) } / (logReturns.size - 1)
+                val avgGapDays = dayGaps.average()
+                val periodsPerYear = (365.25 / avgGapDays).coerceIn(1.0, 252.0)
+                volatility = sqrt(variance * periodsPerYear) * 100.0
+            }
+        }
+
+        return RiskMetrics(
+            periodHigh = if (high == Double.MIN_VALUE) null else high,
+            periodLow = if (low == Double.MAX_VALUE) null else low,
+            annualizedVolatility = volatility,
+            maxDrawdown = maxDrawdown
+        )
+    }
+
+    /**
+     * Exact XIRR solver using Newton-Raphson with a bracketed bisection fallback.
+     * Returns annualized percentage (e.g., 14.5 for 14.5%).
+     */
+    fun calculateXirr(cashFlows: List<CashFlow>): Double? {
+        if (cashFlows.size < 2) return null
+        val sorted = cashFlows.filter { abs(it.amount) > 1e-9 }.sortedBy { it.date }
+        if (sorted.size < 2) return null
+
+        val hasPositive = sorted.any { it.amount > 0 }
+        val hasNegative = sorted.any { it.amount < 0 }
+        if (!hasPositive || !hasNegative) return null
+
+        val t0 = sorted.first().date
+        val years = sorted.map { ChronoUnit.DAYS.between(t0, it.date) / 365.25 }
+        val amounts = sorted.map { it.amount }
+        if (years.last() <= 0.0) return null
+
+        fun npv(rate: Double): Double {
+            val base = 1.0 + rate
+            if (base <= 1e-12) return Double.NaN
+            var sum = 0.0
+            for (i in amounts.indices) {
+                sum += amounts[i] / base.pow(years[i])
+            }
+            return sum
+        }
+
+        fun dNpv(rate: Double): Double {
+            val base = 1.0 + rate
+            if (base <= 1e-12) return Double.NaN
+            var sum = 0.0
+            for (i in amounts.indices) {
+                if (years[i] == 0.0) continue
+                sum -= years[i] * amounts[i] / base.pow(years[i] + 1.0)
+            }
+            return sum
+        }
+
+        // Try Newton-Raphson from a few initial guesses
+        for (guess in listOf(0.1, 0.25, -0.1, 0.5)) {
+            var r = guess
+            for (iter in 0 until 100) {
+                val f = npv(r)
+                val df = dNpv(r)
+                if (f.isNaN() || df.isNaN() || abs(df) < 1e-14) break
+                val next = r - f / df
+                if (next <= -0.9999 || next > 100.0 || next.isNaN() || next.isInfinite()) break
+                if (abs(next - r) < 1e-7) {
+                    if (abs(npv(next)) < 1e-2) {
+                        return next * 100.0
+                    }
+                    break
+                }
+                r = next
+            }
+        }
+
+        // Bracketed bisection fallback
+        var low = -0.95
+        var high = 10.0
+        var fLow = npv(low)
+        var fHigh = npv(high)
+        if (fLow.isNaN() || fHigh.isNaN() || fLow * fHigh > 0) return null
+
+        repeat(120) {
+            val mid = (low + high) / 2.0
+            val fMid = npv(mid)
+            if (fMid.isNaN()) return null
+            if (abs(fMid) < 1e-5 || abs(high - low) < 1e-7) {
+                return mid * 100.0
+            }
+            if (fLow * fMid <= 0) {
+                high = mid
+                fHigh = fMid
+            } else {
+                low = mid
+                fLow = fMid
+            }
+        }
+        return ((low + high) / 2.0) * 100.0
+    }
+
+    fun simulateSip(
+        schemeCode: Int,
+        schemeName: String,
+        rawHistory: List<NavPoint>,
+        monthlyAmount: Double,
+        startDate: LocalDate,
+        endDate: LocalDate,
+        annualStepUpPercent: Double = 0.0
+    ): InvestmentSimulationResult? {
+        if (monthlyAmount <= 0.0 || rawHistory.isEmpty() || !endDate.isAfter(startDate)) return null
+        val history = rawHistory.sortedBy { it.date }.filter { !it.date.isAfter(endDate) }
+        if (history.isEmpty()) return null
+
+        val lastPoint = history.last()
+        val effectiveStart = history.firstOrNull { !it.date.isBefore(startDate) }?.date ?: return null
+        if (!lastPoint.date.isAfter(effectiveStart)) return null
+
+        val cashFlows = mutableListOf<CashFlow>()
+        val series = mutableListOf<SimulationPoint>()
+        var totalInvested = 0.0
+        var totalUnits = 0.0
+        var installments = 0
+        var currentMonthly = monthlyAmount
+        var currentYearOffset = 0
+
+        var scheduledDate = startDate
+        var lastUsedDate: LocalDate? = null
+
+        while (!scheduledDate.isAfter(lastPoint.date)) {
+            val yearOffset = ChronoUnit.MONTHS.between(startDate, scheduledDate).toInt() / 12
+            if (yearOffset > currentYearOffset) {
+                currentYearOffset = yearOffset
+                if (annualStepUpPercent > 0.0) {
+                    currentMonthly = monthlyAmount * (1.0 + annualStepUpPercent / 100.0).pow(yearOffset)
+                }
+            }
+
+            val nextScheduled = scheduledDate.plusMonths(1)
+            val scheduledYm = java.time.YearMonth.from(scheduledDate)
+            val onOrAfter = history.firstOrNull { !it.date.isBefore(scheduledDate) }
+            val navPoint = when {
+                onOrAfter != null && onOrAfter.date.isBefore(nextScheduled) -> onOrAfter
+                else -> history.firstOrNull { java.time.YearMonth.from(it.date) == scheduledYm }
+                    ?: history.lastOrNull { !it.date.isAfter(scheduledDate) }
+                    ?: onOrAfter
+            } ?: break
+
+            // Avoid double-buying on the exact same sparse historical NAV point in the same month
+            if (lastUsedDate == null || navPoint.date != lastUsedDate) {
+                val units = currentMonthly / navPoint.nav
+                totalInvested += currentMonthly
+                totalUnits += units
+                installments++
+                cashFlows.add(CashFlow(navPoint.date, -currentMonthly))
+                series.add(
+                    SimulationPoint(
+                        date = navPoint.date,
+                        invested = totalInvested,
+                        value = totalUnits * navPoint.nav
+                    )
+                )
+                lastUsedDate = navPoint.date
+            }
+            scheduledDate = nextScheduled
+        }
+
+        if (installments == 0 || totalInvested <= 0.0) return null
+
+        val currentValue = totalUnits * lastPoint.nav
+        if (series.last().date != lastPoint.date) {
+            series.add(SimulationPoint(lastPoint.date, totalInvested, currentValue))
+        }
+        cashFlows.add(CashFlow(lastPoint.date, currentValue))
+
+        val absGain = currentValue - totalInvested
+        val absRet = (absGain / totalInvested) * 100.0
+        val xirr = calculateXirr(cashFlows)
+
+        return InvestmentSimulationResult(
+            schemeCode = schemeCode,
+            schemeName = schemeName,
+            totalInvested = totalInvested,
+            currentValue = currentValue,
+            absoluteGain = absGain,
+            absoluteReturnPercent = absRet,
+            annualizedReturnPercent = xirr,
+            totalUnits = totalUnits,
+            averageNav = totalInvested / totalUnits,
+            installmentsCount = installments,
+            effectiveStartDate = series.first().date,
+            effectiveEndDate = lastPoint.date,
+            series = series
+        )
+    }
+
+    fun simulateLumpsum(
+        schemeCode: Int,
+        schemeName: String,
+        rawHistory: List<NavPoint>,
+        amount: Double,
+        startDate: LocalDate,
+        endDate: LocalDate
+    ): InvestmentSimulationResult? {
+        if (amount <= 0.0 || rawHistory.isEmpty() || !endDate.isAfter(startDate)) return null
+        val history = rawHistory.sortedBy { it.date }.filter { !it.date.isAfter(endDate) }
+        val startPoint = history.firstOrNull { !it.date.isBefore(startDate) } ?: return null
+        val endPoint = history.last()
+        if (!endPoint.date.isAfter(startPoint.date)) return null
+
+        val units = amount / startPoint.nav
+        val currentValue = units * endPoint.nav
+        val absGain = currentValue - amount
+        val absRet = (absGain / amount) * 100.0
+        val days = ChronoUnit.DAYS.between(startPoint.date, endPoint.date)
+        val cagr = if (days >= 365L) calculateCagr(startPoint.nav, endPoint.nav, days) else null
+
+        val series = history
+            .filter { !it.date.isBefore(startPoint.date) }
+            .map { SimulationPoint(it.date, amount, units * it.nav) }
+
+        return InvestmentSimulationResult(
+            schemeCode = schemeCode,
+            schemeName = schemeName,
+            totalInvested = amount,
+            currentValue = currentValue,
+            absoluteGain = absGain,
+            absoluteReturnPercent = absRet,
+            annualizedReturnPercent = cagr,
+            totalUnits = units,
+            averageNav = startPoint.nav,
+            installmentsCount = 1,
+            effectiveStartDate = startPoint.date,
+            effectiveEndDate = endPoint.date,
+            series = series
+        )
+    }
+
+    fun projectSip(
+        monthlyAmount: Double,
+        annualRatePercent: Double,
+        years: Int,
+        annualStepUpPercent: Double = 0.0
+    ): ProjectionResult {
+        val months = years.coerceAtLeast(1) * 12
+        val monthlyRate = annualRatePercent / 12.0 / 100.0
+        var balance = 0.0
+        var invested = 0.0
+        val baseDate = LocalDate.now()
+        val series = mutableListOf(SimulationPoint(baseDate, 0.0, 0.0))
+
+        for (m in 1..months) {
+            val yearIdx = (m - 1) / 12
+            val installment = monthlyAmount * (1.0 + annualStepUpPercent / 100.0).pow(yearIdx)
+            invested += installment
+            balance = (balance + installment) * (1.0 + monthlyRate)
+            if (m % 3 == 0 || m == months) {
+                series.add(SimulationPoint(baseDate.plusMonths(m.toLong()), invested, balance))
+            }
+        }
+
+        return ProjectionResult(
+            totalInvested = invested,
+            estimatedValue = balance,
+            estimatedGain = balance - invested,
+            series = series
+        )
+    }
+
+    fun projectLumpsum(
+        amount: Double,
+        annualRatePercent: Double,
+        years: Int
+    ): ProjectionResult {
+        val safeYears = years.coerceAtLeast(1)
+        val r = annualRatePercent / 100.0
+        val baseDate = LocalDate.now()
+        val series = (0..safeYears).map { y ->
+            SimulationPoint(
+                date = baseDate.plusYears(y.toLong()),
+                invested = amount,
+                value = amount * (1.0 + r).pow(y)
+            )
+        }
+        val finalValue = series.last().value
+        return ProjectionResult(
+            totalInvested = amount,
+            estimatedValue = finalValue,
+            estimatedGain = finalValue - amount,
+            series = series
+        )
+    }
+
+    fun normalizeSeriesTo100(points: List<NavPoint>): List<Pair<LocalDate, Double>> {
+        val sorted = points.sortedBy { it.date }
+        val base = sorted.firstOrNull()?.nav ?: return emptyList()
+        if (base <= 0.0) return emptyList()
+        return sorted.map { it.date to (it.nav / base) * 100.0 }
+    }
+
+    fun formatInr(amount: Double, decimals: Int = 0): String {
+        val negative = amount < 0
+        val absVal = abs(amount)
+        val formatted = String.format(java.util.Locale.ENGLISH, "%.${decimals}f", absVal)
+        val parts = formatted.split(".")
+        val intPart = parts[0]
+        val fracPart = if (parts.size > 1 && decimals > 0) ".${parts[1]}" else ""
+
+        val grouped = if (intPart.length <= 3) {
+            intPart
+        } else {
+            val lastThree = intPart.takeLast(3)
+            val rest = intPart.dropLast(3)
+            val pairs = rest.reversed().chunked(2).joinToString(",").reversed()
+            "$pairs,$lastThree"
+        }
+        return (if (negative) "-₹" else "₹") + grouped + fracPart
+    }
+
+    fun formatNav(nav: Double): String {
+        return "₹" + String.format(java.util.Locale.ENGLISH, "%.4f", nav)
+    }
+
+    fun formatPercent(pct: Double, showSign: Boolean = true): String {
+        val sign = if (showSign && pct > 0) "+" else ""
+        return sign + String.format(java.util.Locale.ENGLISH, "%.2f%%", pct)
+    }
+}
