@@ -58,6 +58,8 @@ import com.pankajanand.historicalmf.domain.CategoryPeerRanking
 import com.pankajanand.historicalmf.domain.DirectRegularComparison
 import com.pankajanand.historicalmf.domain.DrawdownPoint
 import com.pankajanand.historicalmf.domain.FinanceMath
+import com.pankajanand.historicalmf.domain.FreefincalCaptureResult
+import com.pankajanand.historicalmf.domain.FreefincalConsistencyResult
 import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.RollingReturnPoint
 import com.pankajanand.historicalmf.domain.RollingWindow
@@ -71,6 +73,7 @@ import com.pankajanand.historicalmf.ui.components.NavHistoryChart
 import com.pankajanand.historicalmf.ui.components.RangeSelectorRow
 import com.pankajanand.historicalmf.ui.components.ReturnDistributionBars
 import com.pankajanand.historicalmf.ui.components.RollingReturnsChart
+import com.pankajanand.historicalmf.ui.components.SchemePickerDialog
 import com.pankajanand.historicalmf.ui.components.TagBadge
 import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
@@ -101,9 +104,17 @@ fun SchemeDetailScreen(
     var directRegComp by remember { mutableStateOf<DirectRegularComparison?>(null) }
 
     var selectedRange by remember { mutableStateOf(TimeRange.ONE_YEAR) }
+    var drawdownRange by remember { mutableStateOf(TimeRange.MAX) }
+    var captureRange by remember { mutableStateOf(TimeRange.MAX) }
+    var consistencyWindow by remember { mutableStateOf(RollingWindow.THREE_YEARS) }
     var showCategoryOverlay by remember { mutableStateOf(true) }
     var scrubbedPoint by remember { mutableStateOf<NavPoint?>(null) }
     var scrubbedDd by remember { mutableStateOf<DrawdownPoint?>(null) }
+
+    var benchmarkCode by remember { mutableStateOf<Int?>(null) }
+    var benchmarkScheme by remember { mutableStateOf<Scheme?>(null) }
+    var benchmarkHistory by remember { mutableStateOf<List<NavPoint>>(emptyList()) }
+    var showBenchmarkPicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(schemeCode, dataVersion) {
         val loadedScheme = repository.getSchemeByCode(schemeCode)
@@ -115,7 +126,23 @@ fun SchemeDetailScreen(
             val (ranking, peers) = repository.getCategoryPeersAnalytics(loadedScheme, loadedHist)
             peerRanking = ranking
             peerHistories = peers
+            if (benchmarkCode == null) {
+                val isRegular = loadedScheme.plan.contains("Regular", ignoreCase = true)
+                val earliest = loadedHist.firstOrNull()?.date
+                val defaultBench = when {
+                    loadedScheme.schemeCode == 120716 -> 100822
+                    isRegular || (earliest != null && earliest.year < 2013) -> 100822
+                    else -> 120716
+                }
+                benchmarkCode = defaultBench
+            }
         }
+    }
+
+    LaunchedEffect(benchmarkCode, dataVersion) {
+        val code = benchmarkCode ?: return@LaunchedEffect
+        benchmarkScheme = repository.getSchemeByCode(code)
+        benchmarkHistory = repository.getNavHistory(code)
     }
 
     val rangePoints = remember(fullHistory, selectedRange) {
@@ -131,8 +158,35 @@ fun SchemeDetailScreen(
     val riskMetrics = remember(rangePoints, riskFreeRate) {
         FinanceMath.calculateRiskMetrics(rangePoints, riskFreeRate)
     }
-    val drawdownSeries = remember(rangePoints) {
-        FinanceMath.calculateDrawdownSeries(rangePoints)
+    val ddPoints = remember(fullHistory, drawdownRange) {
+        FinanceMath.filterByRange(fullHistory, drawdownRange)
+    }
+    val drawdownSeries = remember(ddPoints) {
+        FinanceMath.calculateDrawdownSeries(ddPoints)
+    }
+    val ddRiskMetrics = remember(ddPoints, riskFreeRate) {
+        FinanceMath.calculateRiskMetrics(ddPoints, riskFreeRate)
+    }
+    val captureResult = remember(scheme, fullHistory, benchmarkScheme, benchmarkHistory, captureRange) {
+        val s = scheme
+        val b = benchmarkScheme
+        if (s != null && b != null && fullHistory.size >= 3 && benchmarkHistory.size >= 3) {
+            FinanceMath.calculateFreefincalCapture(
+                fundCode = s.schemeCode,
+                fundName = s.schemeName,
+                fundHistory = fullHistory,
+                benchmarkCode = b.schemeCode,
+                benchmarkName = b.schemeName,
+                benchmarkHistory = benchmarkHistory,
+                periodLabel = captureRange.label,
+                periodMonths = captureRange.months
+            )
+        } else null
+    }
+    val consistencyResult = remember(fullHistory, benchmarkHistory, consistencyWindow) {
+        if (fullHistory.size >= 3 && benchmarkHistory.size >= 3) {
+            FinanceMath.calculateFreefincalRollingConsistency(fullHistory, benchmarkHistory, consistencyWindow)
+        } else null
     }
     val calendarYears = remember(fullHistory) {
         FinanceMath.calculateCalendarAndMonthlyReturns(fullHistory)
@@ -453,19 +507,23 @@ fun SchemeDetailScreen(
                         )
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        InfoTile("Ulcer Index", riskMetrics.ulcerIndex?.let { String.format("%.2f", it) } ?: "—", Modifier.weight(1f))
+                        InfoTile("Max Drawdown", riskMetrics.maxDrawdown?.let { String.format("%.2f%%", it) } ?: "—", Modifier.weight(1f))
                         MetricTile(
                             if (returnsSummary.maxIsAnnualized) "MAX CAGR" else "MAX Abs",
                             returnsSummary.maxReturn,
                             Modifier.weight(1f)
                         )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         InfoTile("Period High", riskMetrics.periodHigh?.let { FinanceMath.formatNav(it) } ?: "—", Modifier.weight(1f))
                         InfoTile("Period Low", riskMetrics.periodLow?.let { FinanceMath.formatNav(it) } ?: "—", Modifier.weight(1f))
                     }
                 }
             }
 
-            // 5. Underwater Drawdown Chart Card
-            if (drawdownSeries.size >= 2) {
+            // 5. Underwater Drawdown Chart Card (independent range, default MAX)
+            if (fullHistory.size >= 2) {
                 CleanCard {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -473,7 +531,7 @@ fun SchemeDetailScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Drawdown (${selectedRange.label})", style = MaterialTheme.typography.titleMedium)
+                            Text("Drawdown (${drawdownRange.label})", style = MaterialTheme.typography.titleMedium)
                             Text(
                                 scrubbedDd?.let { "${it.date}: ${String.format("%.2f%%", it.drawdownPercent)}" }
                                     ?: "Peak-to-trough %",
@@ -481,15 +539,70 @@ fun SchemeDetailScreen(
                                 color = if (scrubbedDd != null) lossColor() else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        DrawdownChart(points = drawdownSeries, onScrub = { scrubbedDd = it })
-                        if (riskMetrics.maxDrawdownPeakDate != null && riskMetrics.maxDrawdownTroughDate != null) {
+                        // Independent Drawdown range selector
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            listOf(TimeRange.ONE_YEAR, TimeRange.THREE_YEARS, TimeRange.FIVE_YEARS, TimeRange.TEN_YEARS, TimeRange.MAX).forEach { r ->
+                                val active = r == drawdownRange
+                                Surface(
+                                    onClick = {
+                                        drawdownRange = r
+                                        scrubbedDd = null
+                                    },
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = if (active) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(modifier = Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            r.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (drawdownSeries.size >= 2) {
+                            DrawdownChart(points = drawdownSeries, onScrub = { scrubbedDd = it })
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            InfoTile(
+                                "Max DD",
+                                ddRiskMetrics.maxDrawdown?.let { String.format("%.2f%%", it) } ?: "—",
+                                Modifier.weight(1f)
+                            )
+                            InfoTile(
+                                "Ulcer Index",
+                                ddRiskMetrics.ulcerIndex?.let { String.format("%.2f", it) } ?: "—",
+                                Modifier.weight(1f)
+                            )
+                            InfoTile(
+                                "Recovery",
+                                when {
+                                    ddRiskMetrics.maxDrawdown == null || ddRiskMetrics.maxDrawdown!! >= -0.01 -> "None"
+                                    ddRiskMetrics.recoveryDays == null -> "—"
+                                    ddRiskMetrics.isDrawdownRecovered -> formatDuration(ddRiskMetrics.recoveryDays!!)
+                                    else -> "${formatDuration(ddRiskMetrics.recoveryDays!!)}*"
+                                },
+                                Modifier.weight(1f)
+                            )
+                        }
+                        if (ddRiskMetrics.maxDrawdownPeakDate != null && ddRiskMetrics.maxDrawdownTroughDate != null) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Peak: ${riskMetrics.maxDrawdownPeakDate}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text("Trough: ${riskMetrics.maxDrawdownTroughDate}", style = MaterialTheme.typography.labelSmall, color = lossColor())
+                                Text("Peak: ${ddRiskMetrics.maxDrawdownPeakDate}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Trough: ${ddRiskMetrics.maxDrawdownTroughDate}", style = MaterialTheme.typography.labelSmall, color = lossColor())
                                 Text(
-                                    riskMetrics.maxDrawdownRecoveryDate?.let { "Recovered: $it" } ?: "Not yet recovered",
+                                    ddRiskMetrics.maxDrawdownRecoveryDate?.let { "Recovered: $it" } ?: "Not recovered",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (riskMetrics.isDrawdownRecovered) gainColor() else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (ddRiskMetrics.isDrawdownRecovered) gainColor() else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -497,10 +610,22 @@ fun SchemeDetailScreen(
                 }
             }
 
-            // 6. Rolling Returns Card
+            // 6. Freefincal Upside / Downside Capture & Consistency Card
+            FreefincalCaptureCard(
+                benchmarkScheme = benchmarkScheme,
+                captureRange = captureRange,
+                onSelectRange = { captureRange = it },
+                consistencyWindow = consistencyWindow,
+                onSelectConsistencyWindow = { consistencyWindow = it },
+                captureResult = captureResult,
+                consistencyResult = consistencyResult,
+                onPickBenchmark = { showBenchmarkPicker = true }
+            )
+
+            // 7. Rolling Returns Card
             RollingReturnsCard(fullHistory = fullHistory)
 
-            // 7. Calendar Years & Monthly Return Heatmap Card
+            // 8. Calendar Years & Monthly Return Heatmap Card
             if (calendarYears.isNotEmpty()) {
                 CalendarHeatmapCard(years = calendarYears)
             }
@@ -523,6 +648,18 @@ fun SchemeDetailScreen(
                 }
             }
         }
+    }
+
+    if (showBenchmarkPicker) {
+        SchemePickerDialog(
+            title = "Select Benchmark Fund",
+            repository = repository,
+            onDismiss = { showBenchmarkPicker = false },
+            onSelect = { chosen ->
+                benchmarkCode = chosen.schemeCode
+                showBenchmarkPicker = false
+            }
+        )
     }
 }
 
@@ -856,6 +993,236 @@ private fun DetailRow(label: String, value: String) {
             )
         }
         HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+@Composable
+private fun FreefincalCaptureCard(
+    benchmarkScheme: Scheme?,
+    captureRange: TimeRange,
+    onSelectRange: (TimeRange) -> Unit,
+    consistencyWindow: RollingWindow,
+    onSelectConsistencyWindow: (RollingWindow) -> Unit,
+    captureResult: FreefincalCaptureResult?,
+    consistencyResult: FreefincalConsistencyResult?,
+    onPickBenchmark: () -> Unit
+) {
+    CleanCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Capture & Consistency", style = MaterialTheme.typography.titleMedium)
+                TagBadge(
+                    text = "freefincal",
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+
+            OutlinedButton(
+                onClick = onPickBenchmark,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "Benchmark: ${benchmarkScheme?.let { "${it.schemeName} (#${it.schemeCode})" } ?: "Select benchmark"}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                listOf(TimeRange.ONE_YEAR, TimeRange.THREE_YEARS, TimeRange.FIVE_YEARS, TimeRange.TEN_YEARS, TimeRange.MAX).forEach { r ->
+                    val active = r == captureRange
+                    Surface(
+                        onClick = { onSelectRange(r) },
+                        shape = RoundedCornerShape(7.dp),
+                        color = if (active) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(modifier = Modifier.padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                r.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (captureResult == null) {
+                Text(
+                    "Not enough overlapping monthly NAV data with this benchmark. Sync funds.db.tar.gz from GitHub Releases or choose another benchmark.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Text(
+                    "${captureResult.startDate} → ${captureResult.endDate} · ${captureResult.totalMonths} mo (${captureResult.upMonths} up / ${captureResult.downMonths} down)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val ucr = captureResult.upsideCaptureRatioPct
+                    val dcr = captureResult.downsideCaptureRatioPct
+                    val cr = captureResult.captureRatio
+                    CaptureKpiTile(
+                        label = "Upside Cap",
+                        value = ucr?.let { String.format("%.1f%%", it) } ?: "—",
+                        hint = "≥100% good",
+                        valueColor = when {
+                            ucr == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            ucr >= 100.0 -> gainColor()
+                            else -> MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CaptureKpiTile(
+                        label = "Downside Cap",
+                        value = dcr?.let { String.format("%.1f%%", it) } ?: "—",
+                        hint = "<100% good",
+                        valueColor = when {
+                            dcr == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            dcr < 100.0 -> gainColor()
+                            else -> lossColor()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CaptureKpiTile(
+                        label = "Capture Ratio",
+                        value = cr?.let { String.format("%.2f", it) } ?: "—",
+                        hint = "UCR / DCR",
+                        valueColor = when {
+                            cr == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            dcr != null && dcr < 0.0 -> gainColor()
+                            cr >= 1.0 -> gainColor()
+                            else -> lossColor()
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Fund vs Benchmark CAGR & Ulcer Index breakdown
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth()) {
+                            Text("Metric", Modifier.weight(1.4f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Fund", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Text("Benchmark", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(Modifier.fillMaxWidth()) {
+                            Text("Upside CAGR", Modifier.weight(1.4f), style = MaterialTheme.typography.bodySmall)
+                            Text(captureResult.fundUpsideCagrPct?.let { FinanceMath.formatPercent(it) } ?: "—", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text(captureResult.benchUpsideCagrPct?.let { FinanceMath.formatPercent(it) } ?: "—", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        }
+                        Row(Modifier.fillMaxWidth()) {
+                            Text("Downside CAGR", Modifier.weight(1.4f), style = MaterialTheme.typography.bodySmall)
+                            Text(captureResult.fundDownsideCagrPct?.let { FinanceMath.formatPercent(it) } ?: "—", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text(captureResult.benchDownsideCagrPct?.let { FinanceMath.formatPercent(it) } ?: "—", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        }
+                        Row(Modifier.fillMaxWidth()) {
+                            Text("Ulcer Index", Modifier.weight(1.4f), style = MaterialTheme.typography.bodySmall)
+                            Text(captureResult.fundUlcerIndex?.let { String.format("%.2f", it) } ?: "—", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text(captureResult.benchUlcerIndex?.let { String.format("%.2f", it) } ?: "—", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Rolling Consistency", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(RollingWindow.ONE_YEAR, RollingWindow.THREE_YEARS, RollingWindow.FIVE_YEARS).forEach { w ->
+                        FilterChip(
+                            selected = w == consistencyWindow,
+                            onClick = { onSelectConsistencyWindow(w) },
+                            label = { Text(w.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            if (consistencyResult == null) {
+                Text(
+                    "Need more overlapping history for ${consistencyWindow.label} rolling consistency.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    InfoTile(
+                        "Return Outperf",
+                        String.format("%.1f%%", consistencyResult.returnOutperformanceConsistencyPct),
+                        Modifier.weight(1f)
+                    )
+                    InfoTile(
+                        "Upside Perf",
+                        consistencyResult.upsidePerformanceConsistencyPct?.let { String.format("%.1f%%", it) } ?: "—",
+                        Modifier.weight(1f)
+                    )
+                    InfoTile(
+                        "Downside Prot",
+                        consistencyResult.downsideProtectionConsistencyPct?.let { String.format("%.1f%%", it) } ?: "—",
+                        Modifier.weight(1f)
+                    )
+                }
+                Text(
+                    "${consistencyResult.totalWindows} rolling ${consistencyWindow.label} windows (${consistencyResult.upsideWindows} up / ${consistencyResult.downsideWindows} down).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text(
+                "Uses exact freefincal monthly CAGR methodology: Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100; DCR = Fund/Bench × 100; Capture Ratio = UCR/DCR. Index-fund NAVs proxy for TRI (AMFI data only).",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun CaptureKpiTile(
+    label: String,
+    value: String,
+    hint: String,
+    valueColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+            .padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(2.dp))
+        Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = valueColor, maxLines = 1)
+        Text(hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
 

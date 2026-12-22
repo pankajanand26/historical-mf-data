@@ -81,6 +81,7 @@ fun HomeScreen(
     val themeMode by repository.themeMode.collectAsState()
 
     var snapshot by remember { mutableStateOf(MarketSnapshot()) }
+    var isSnapshotLoaded by remember { mutableStateOf(false) }
     var dbStats by remember { mutableStateOf(DbStats()) }
     var portfolio by remember { mutableStateOf(PortfolioSummary()) }
     var watchlist by remember { mutableStateOf<List<Scheme>>(emptyList()) }
@@ -94,6 +95,7 @@ fun HomeScreen(
         watchlist = repository.getWatchlistSchemes().take(4)
         gainers = repository.getTopMovers(gainers = true, limit = 5)
         losers = repository.getTopMovers(gainers = false, limit = 5)
+        isSnapshotLoaded = true
     }
 
     Column(
@@ -117,7 +119,11 @@ fun HomeScreen(
                     Column {
                         Text("MF Explorer", style = MaterialTheme.typography.headlineMedium)
                         Text(
-                            "${FinanceMath.formatInr(snapshot.totalSchemes.toDouble()).removePrefix("₹")} funds · Latest ${snapshot.latestDate ?: "—"}",
+                            if (isSnapshotLoaded) {
+                                "${FinanceMath.formatInr(snapshot.totalSchemes.toDouble()).removePrefix("₹")} scheme plans · ${snapshot.totalAmcs} AMCs · ${snapshot.latestDate ?: "—"}"
+                            } else {
+                                "Loading catalog..."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -175,7 +181,11 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            "Search all ${snapshot.totalSchemes} funds, codes, ISINs...",
+                            if (isSnapshotLoaded) {
+                                "Search all ${FinanceMath.formatInr(snapshot.totalSchemes.toDouble()).removePrefix("₹")} scheme plans, codes, ISINs..."
+                            } else {
+                                "Search mutual funds, codes, ISINs..."
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -269,10 +279,28 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            KpiCell("Total Funds", "${snapshot.totalSchemes}", modifier = Modifier.weight(1f))
-                            KpiCell("AMCs", "${snapshot.totalAmcs}", modifier = Modifier.weight(1f))
-                            KpiCell("Advancing", "${snapshot.gainersCount}", valueColor = gainColor(), modifier = Modifier.weight(1f))
-                            KpiCell("Declining", "${snapshot.losersCount}", valueColor = lossColor(), modifier = Modifier.weight(1f))
+                            KpiCell(
+                                "Scheme Plans",
+                                if (isSnapshotLoaded) FinanceMath.formatInr(snapshot.totalSchemes.toDouble()).removePrefix("₹") else "—",
+                                modifier = Modifier.weight(1f)
+                            )
+                            KpiCell(
+                                "AMCs",
+                                if (isSnapshotLoaded) "${snapshot.totalAmcs}" else "—",
+                                modifier = Modifier.weight(1f)
+                            )
+                            KpiCell(
+                                "Advancing",
+                                if (isSnapshotLoaded) "${snapshot.gainersCount}" else "—",
+                                valueColor = gainColor(),
+                                modifier = Modifier.weight(1f)
+                            )
+                            KpiCell(
+                                "Declining",
+                                if (isSnapshotLoaded) "${snapshot.losersCount}" else "—",
+                                valueColor = lossColor(),
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                         if (snapshot.gainersCount + snapshot.losersCount > 0) {
                             Spacer(Modifier.height(10.dp))
@@ -317,7 +345,7 @@ fun HomeScreen(
             }
 
             // GitHub Release history notice banner if only light history is loaded
-            if (dbStats.navRowCount < 50_000) {
+            if (isSnapshotLoaded && dbStats.navRowCount < 50_000) {
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -344,7 +372,7 @@ fun HomeScreen(
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                                 Text(
-                                    "All ${snapshot.totalSchemes} funds are listed. Download funds.db.tar.gz for complete historical NAV charts back to 2006.",
+                                    "All ${FinanceMath.formatInr(snapshot.totalSchemes.toDouble()).removePrefix("₹")} scheme plans are listed (40 popular funds include 2006–2026 seed NAVs). Download funds.db.tar.gz for complete history across every fund.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                                 )

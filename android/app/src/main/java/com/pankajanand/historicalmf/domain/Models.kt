@@ -58,6 +58,7 @@ enum class TimeRange(val label: String, val months: Long?) {
     ONE_YEAR("1Y", 12),
     THREE_YEARS("3Y", 36),
     FIVE_YEARS("5Y", 60),
+    TEN_YEARS("10Y", 120),
     MAX("MAX", null)
 }
 
@@ -100,12 +101,56 @@ data class RiskMetrics(
     val sharpeRatio: Double? = null,
     val sortinoRatio: Double? = null,
     val calmarRatio: Double? = null,
+    val ulcerIndex: Double? = null,
     val maxDrawdown: Double? = null,
     val maxDrawdownPeakDate: LocalDate? = null,
     val maxDrawdownTroughDate: LocalDate? = null,
     val maxDrawdownRecoveryDate: LocalDate? = null,
     val recoveryDays: Long? = null,
     val isDrawdownRecovered: Boolean = true
+)
+
+/**
+ * Exact freefincal methodology Upside/Downside Capture Ratios based on aligned monthly returns.
+ * Up-months: r_bench >= 0. Down-months: r_bench < 0.
+ * Upside CAGR = (product(1 + r_i))^(12 / N_up) - 1; Downside CAGR similarly for N_down.
+ * Upside Capture % = (Fund Upside CAGR / Bench Upside CAGR) * 100.
+ * Downside Capture % = (Fund Downside CAGR / Bench Downside CAGR) * 100.
+ * Capture Ratio = Upside Capture / Downside Capture.
+ */
+data class FreefincalCaptureResult(
+    val fundCode: Int,
+    val fundName: String,
+    val benchmarkCode: Int,
+    val benchmarkName: String,
+    val periodLabel: String,
+    val startDate: LocalDate,
+    val endDate: LocalDate,
+    val totalMonths: Int,
+    val upMonths: Int,
+    val downMonths: Int,
+    val fundUpsideCagrPct: Double?,
+    val benchUpsideCagrPct: Double?,
+    val upsideCaptureRatioPct: Double?,
+    val fundDownsideCagrPct: Double?,
+    val benchDownsideCagrPct: Double?,
+    val downsideCaptureRatioPct: Double?,
+    val captureRatio: Double?,
+    val fundUlcerIndex: Double?,
+    val benchUlcerIndex: Double?
+)
+
+/**
+ * Freefincal rolling consistency metrics over overlapping windows of length [window].
+ */
+data class FreefincalConsistencyResult(
+    val window: RollingWindow,
+    val totalWindows: Int,
+    val returnOutperformanceConsistencyPct: Double,
+    val upsideWindows: Int,
+    val upsidePerformanceConsistencyPct: Double?,
+    val downsideWindows: Int,
+    val downsideProtectionConsistencyPct: Double?
 )
 
 data class DrawdownPoint(

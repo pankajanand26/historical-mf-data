@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pankajanand.historicalmf.data.MfRepository
+import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.SchemeFilter
 import com.pankajanand.historicalmf.domain.SortOption
@@ -84,6 +85,7 @@ fun ExploreScreen(
     var filter by remember { mutableStateOf(SchemeFilter()) }
     var schemes by remember { mutableStateOf<List<Scheme>>(emptyList()) }
     var totalCount by remember { mutableIntStateOf(0) }
+    var isCountLoaded by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var categories by remember { mutableStateOf<List<String>>(emptyList()) }
     var amcs by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -98,6 +100,7 @@ fun ExploreScreen(
         if (filter.query.isNotEmpty()) delay(150)
         totalCount = repository.countSchemes(filter)
         schemes = repository.searchSchemes(filter, limit = PAGE_SIZE, offset = 0)
+        isCountLoaded = true
         listState.scrollToItem(0)
     }
 
@@ -143,7 +146,11 @@ fun ExploreScreen(
                         Column {
                             Text("Explore Funds", style = MaterialTheme.typography.headlineMedium)
                             Text(
-                                "$totalCount schemes matching",
+                                if (isCountLoaded) {
+                                    "${FinanceMath.formatInr(totalCount.toDouble()).removePrefix("₹")} scheme plans matching"
+                                } else {
+                                    "Loading scheme plans..."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

@@ -205,4 +205,81 @@ class FinanceMathTest {
         assertEquals(history.first().nav, overlay.first().nav, 1e-4)
         assertEquals(history.last().nav, overlay.last().nav, 1e-4)
     }
+
+    @Test
+    fun ulcerIndexMatchesFormula() {
+        // Drawdowns: 0%, 0%, -25%, -10%, 0% -> mean sq = (0 + 0 + 625 + 100 + 0) / 5 = 145 -> sqrt(145) = 12.04159
+        val pts = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 1), 120.0),
+            NavPoint(LocalDate.of(2024, 3, 1), 90.0),
+            NavPoint(LocalDate.of(2024, 4, 1), 108.0),
+            NavPoint(LocalDate.of(2024, 5, 1), 125.0)
+        )
+        val ui = FinanceMath.calculateUlcerIndex(pts)
+        assertNotNull(ui)
+        assertEquals(kotlin.math.sqrt(145.0), ui!!, 1e-5)
+
+        val risk = FinanceMath.calculateRiskMetrics(pts)
+        assertNotNull(risk.ulcerIndex)
+        assertEquals(ui, risk.ulcerIndex!!, 1e-5)
+    }
+
+    @Test
+    fun freefincalCaptureAndConsistencyIdenticalAndOutperforming() {
+        // Build 18 months with alternating up and down benchmark months
+        val benchRets = listOf(0.04, -0.02, 0.03, -0.04, 0.05, -0.01, 0.02, -0.03, 0.06, -0.02, 0.04, -0.05, 0.03, -0.02, 0.05, -0.01, 0.03, -0.02)
+        // Outperforming fund: gains 1.2x in up months, loses 0.5x in down months
+        val fundRets = benchRets.map { if (it >= 0.0) it * 1.2 else it * 0.5 }
+        // Hedge fund: gains even in down months (negative DCR)
+        val negDcrRets = benchRets.map { if (it >= 0.0) it * 0.8 else 0.01 }
+
+        fun toSeries(rets: List<Double>): List<NavPoint> {
+            val out = mutableListOf(NavPoint(LocalDate.of(2023, 1, 31), 100.0))
+            var nav = 100.0
+            rets.forEachIndexed { idx, r ->
+                nav *= (1.0 + r)
+                out.add(NavPoint(LocalDate.of(2023, 1, 31).plusMonths((idx + 1).toLong()), nav))
+            }
+            return out
+        }
+
+        val bench = toSeries(benchRets)
+        val fund = toSeries(fundRets)
+        val negFund = toSeries(negDcrRets)
+
+        // 1. Identical fund vs benchmark -> UCR = 100%, DCR = 100%, Capture Ratio = 1.0
+        val selfCap = FinanceMath.calculateFreefincalCapture(1, "Bench", bench, 1, "Bench", bench, "MAX", null)
+        assertNotNull(selfCap)
+        assertEquals(9, selfCap!!.upMonths)
+        assertEquals(9, selfCap.downMonths)
+        assertEquals(100.0, selfCap.upsideCaptureRatioPct!!, 1e-4)
+        assertEquals(100.0, selfCap.downsideCaptureRatioPct!!, 1e-4)
+        assertEquals(1.0, selfCap.captureRatio!!, 1e-4)
+        assertEquals(selfCap.benchUlcerIndex!!, selfCap.fundUlcerIndex!!, 1e-4)
+
+        // 2. Outperforming fund -> UCR > 100%, DCR < 100%, CR > 1.0
+        val cap = FinanceMath.calculateFreefincalCapture(2, "Alpha", fund, 1, "Bench", bench, "MAX", null)
+        assertNotNull(cap)
+        assertTrue(cap!!.upsideCaptureRatioPct!! > 115.0)
+        assertTrue(cap.downsideCaptureRatioPct!! < 55.0)
+        assertTrue(cap.captureRatio!! > 2.0)
+
+        // 3. Negative DCR case (fund gained during benchmark down months)
+        val negCap = FinanceMath.calculateFreefincalCapture(3, "Hedge", negFund, 1, "Bench", bench, "MAX", null)
+        assertNotNull(negCap)
+        assertTrue(negCap!!.downsideCaptureRatioPct!! < 0.0)
+        assertTrue(negCap.fundDownsideCagrPct!! > 0.0)
+        assertTrue(negCap.benchDownsideCagrPct!! < 0.0)
+
+        // 4. Rolling consistency over 1Y window
+        val cons = FinanceMath.calculateFreefincalRollingConsistency(
+            fund,
+            bench,
+            com.pankajanand.historicalmf.domain.RollingWindow.ONE_YEAR
+        )
+        assertNotNull(cons)
+        assertTrue(cons!!.totalWindows >= 5)
+        assertEquals(100.0, cons.returnOutperformanceConsistencyPct, 1e-4)
+    }
 }

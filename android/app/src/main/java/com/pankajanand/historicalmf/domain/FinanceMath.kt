@@ -178,6 +178,8 @@ object FinanceMath {
             calmarRatio = annualizedReturn / abs(maxDrawdown)
         }
 
+        val ulcerIndex = calculateUlcerIndex(points)
+
         return RiskMetrics(
             periodHigh = if (high == Double.MIN_VALUE) null else high,
             periodLow = if (low == Double.MAX_VALUE) null else low,
@@ -186,12 +188,199 @@ object FinanceMath {
             sharpeRatio = sharpeRatio,
             sortinoRatio = sortinoRatio,
             calmarRatio = calmarRatio,
+            ulcerIndex = ulcerIndex,
             maxDrawdown = maxDrawdown,
             maxDrawdownPeakDate = if (maxDrawdown < -0.01) ddPeakDate else null,
             maxDrawdownTroughDate = if (maxDrawdown < -0.01) ddTroughDate else null,
             maxDrawdownRecoveryDate = recoveryDate,
             recoveryDays = recoveryDays,
             isDrawdownRecovered = isRecovered
+        )
+    }
+
+    /**
+     * Peter Martin & Byron McCann Ulcer Index (as used in freefincal's Downside Protection Calculator).
+     * UI = sqrt(mean(drawdown_pct^2)). Lower values mean less investor stress.
+     */
+    fun calculateUlcerIndex(rawPoints: List<NavPoint>): Double? {
+        val dd = calculateDrawdownSeries(rawPoints)
+        if (dd.size < 2) return null
+        val meanSq = dd.sumOf { it.drawdownPercent * it.drawdownPercent } / dd.size.toDouble()
+        return sqrt(meanSq)
+    }
+
+    /**
+     * Builds aligned month-end (month -> last available NAV) maps for both series and returns
+     * ordered monthly simple return pairs: (endDate, fundMonthlyReturn, benchMonthlyReturn).
+     */
+    private fun computeAlignedMonthlyReturns(
+        fundHistory: List<NavPoint>,
+        benchHistory: List<NavPoint>,
+        periodMonths: Long? = null
+    ): List<Triple<LocalDate, Double, Double>> {
+        val fByYm = fundHistory.filter { it.nav > 0.0 }.sortedBy { it.date }
+            .groupBy { java.time.YearMonth.from(it.date) }
+            .mapValues { it.value.last() }
+        val bByYm = benchHistory.filter { it.nav > 0.0 }.sortedBy { it.date }
+            .groupBy { java.time.YearMonth.from(it.date) }
+            .mapValues { it.value.last() }
+
+        val commonMonths = fByYm.keys.intersect(bByYm.keys).sorted()
+        if (commonMonths.size < 3) return emptyList()
+
+        val filteredMonths = if (periodMonths != null) {
+            val cutoff = commonMonths.last().minusMonths(periodMonths)
+            val sub = commonMonths.filter { !it.isBefore(cutoff) }
+            if (sub.size >= 3) sub else commonMonths
+        } else commonMonths
+
+        val returns = ArrayList<Triple<LocalDate, Double, Double>>(filteredMonths.size - 1)
+        for (i in 1 until filteredMonths.size) {
+            val prevYm = filteredMonths[i - 1]
+            val currYm = filteredMonths[i]
+            // Only pair consecutive or near-consecutive months (skip huge data gaps > 2 months)
+            val gapMonths = ChronoUnit.MONTHS.between(prevYm, currYm)
+            if (gapMonths !in 1..2) continue
+            val fPrev = fByYm[prevYm]!!.nav
+            val fCurr = fByYm[currYm]!!.nav
+            val bPrev = bByYm[prevYm]!!.nav
+            val bCurr = bByYm[currYm]!!.nav
+            if (fPrev <= 0.0 || bPrev <= 0.0) continue
+            val rf = (fCurr - fPrev) / fPrev
+            val rb = (bCurr - bPrev) / bPrev
+            returns.add(Triple(fByYm[currYm]!!.date, rf, rb))
+        }
+        return returns
+    }
+
+    /**
+     * Freefincal EXACT methodology (https://freefincal.com/mutual-fund-downside-protection-calculator/):
+     * - Uses monthly returns aligned between fund and benchmark.
+     * - Up-months: benchmark return >= 0. Down-months: benchmark return < 0.
+     * - Upside CAGR = (product(1 + r_i) for up-months)^(12 / N_up) - 1.
+     * - Downside CAGR = (product(1 + r_i) for down-months)^(12 / N_down) - 1.
+     * - Upside Capture Ratio (%) = (Fund Upside CAGR / Bench Upside CAGR) * 100.
+     * - Downside Capture Ratio (%) = (Fund Downside CAGR / Bench Downside CAGR) * 100.
+     * - Capture Ratio = Upside Capture Ratio / Downside Capture Ratio.
+     */
+    fun calculateFreefincalCapture(
+        fundCode: Int,
+        fundName: String,
+        fundHistory: List<NavPoint>,
+        benchmarkCode: Int,
+        benchmarkName: String,
+        benchmarkHistory: List<NavPoint>,
+        periodLabel: String,
+        periodMonths: Long? = null
+    ): FreefincalCaptureResult? {
+        val monthly = computeAlignedMonthlyReturns(fundHistory, benchmarkHistory, periodMonths)
+        if (monthly.size < 2) return null
+
+        val upMonths = monthly.filter { it.third >= 0.0 }
+        val downMonths = monthly.filter { it.third < 0.0 }
+
+        fun compoundedCagrPct(rets: List<Double>): Double? {
+            if (rets.isEmpty()) return null
+            var prod = 1.0
+            for (r in rets) {
+                val factor = 1.0 + r
+                if (factor <= 0.0) return -100.0
+                prod *= factor
+            }
+            val cagr = prod.pow(12.0 / rets.size.toDouble()) - 1.0
+            return cagr * 100.0
+        }
+
+        val fundUpCagr = compoundedCagrPct(upMonths.map { it.second })
+        val benchUpCagr = compoundedCagrPct(upMonths.map { it.third })
+        val fundDownCagr = compoundedCagrPct(downMonths.map { it.second })
+        val benchDownCagr = compoundedCagrPct(downMonths.map { it.third })
+
+        val ucr = if (fundUpCagr != null && benchUpCagr != null && abs(benchUpCagr) > 1e-6) {
+            (fundUpCagr / benchUpCagr) * 100.0
+        } else null
+        val dcr = if (fundDownCagr != null && benchDownCagr != null && abs(benchDownCagr) > 1e-6) {
+            (fundDownCagr / benchDownCagr) * 100.0
+        } else null
+        val captureRatio = if (ucr != null && dcr != null && abs(dcr) > 1e-6) {
+            ucr / dcr
+        } else null
+
+        val startDate = monthly.first().first
+        val endDate = monthly.last().first
+        val fSub = fundHistory.filter { !it.date.isBefore(startDate) && !it.date.isAfter(endDate) }
+        val bSub = benchmarkHistory.filter { !it.date.isBefore(startDate) && !it.date.isAfter(endDate) }
+
+        return FreefincalCaptureResult(
+            fundCode = fundCode,
+            fundName = fundName,
+            benchmarkCode = benchmarkCode,
+            benchmarkName = benchmarkName,
+            periodLabel = periodLabel,
+            startDate = startDate,
+            endDate = endDate,
+            totalMonths = monthly.size,
+            upMonths = upMonths.size,
+            downMonths = downMonths.size,
+            fundUpsideCagrPct = fundUpCagr,
+            benchUpsideCagrPct = benchUpCagr,
+            upsideCaptureRatioPct = ucr,
+            fundDownsideCagrPct = fundDownCagr,
+            benchDownsideCagrPct = benchDownCagr,
+            downsideCaptureRatioPct = dcr,
+            captureRatio = captureRatio,
+            fundUlcerIndex = calculateUlcerIndex(fSub),
+            benchUlcerIndex = calculateUlcerIndex(bSub)
+        )
+    }
+
+    /**
+     * Freefincal rolling consistency metrics across overlapping [window] periods:
+     * - Return Outperformance Consistency: % of windows where fund >= benchmark
+     * - Upside Performance Consistency: % of positive-benchmark windows where fund > benchmark
+     * - Downside Protection Consistency: % of negative-benchmark windows where fund > benchmark
+     */
+    fun calculateFreefincalRollingConsistency(
+        fundHistory: List<NavPoint>,
+        benchmarkHistory: List<NavPoint>,
+        window: RollingWindow
+    ): FreefincalConsistencyResult? {
+        val fRoll = calculateRollingReturns(fundHistory, window) ?: return null
+        val bRoll = calculateRollingReturns(benchmarkHistory, window) ?: return null
+
+        val fByYm = fRoll.points.associateBy { java.time.YearMonth.from(it.endDate) }
+        val bByYm = bRoll.points.associateBy { java.time.YearMonth.from(it.endDate) }
+        val common = fByYm.keys.intersect(bByYm.keys).sorted()
+        if (common.size < 2) return null
+
+        var outperf = 0
+        var upTotal = 0
+        var upBeat = 0
+        var downTotal = 0
+        var downBeat = 0
+
+        for (ym in common) {
+            val fRet = fByYm[ym]!!.returnPercent
+            val bRet = bByYm[ym]!!.returnPercent
+            if (fRet >= bRet) outperf++
+            if (bRet >= 0.0) {
+                upTotal++
+                if (fRet > bRet) upBeat++
+            } else {
+                downTotal++
+                if (fRet > bRet) downBeat++
+            }
+        }
+
+        val total = common.size.toDouble()
+        return FreefincalConsistencyResult(
+            window = window,
+            totalWindows = common.size,
+            returnOutperformanceConsistencyPct = (outperf / total) * 100.0,
+            upsideWindows = upTotal,
+            upsidePerformanceConsistencyPct = if (upTotal > 0) (upBeat / upTotal.toDouble()) * 100.0 else null,
+            downsideWindows = downTotal,
+            downsideProtectionConsistencyPct = if (downTotal > 0) (downBeat / downTotal.toDouble()) * 100.0 else null
         )
     }
 

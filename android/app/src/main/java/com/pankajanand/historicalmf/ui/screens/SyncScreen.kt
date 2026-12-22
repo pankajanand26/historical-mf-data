@@ -298,7 +298,7 @@ fun SyncScreen(
                         Text("Quick Daily Update (GitHub Repo CSV)", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
-                        "Updates the latest NAVs for all ~8,200+ schemes using daily CSV files (~820 KB each) from the GitHub repository.",
+                        "Updates the latest NAVs for all active schemes using daily CSV files (~820 KB each) from the GitHub repository.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -388,7 +388,7 @@ fun SyncScreen(
                     ) {
                         Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Reset Catalog to Bundled 8,200+ Funds")
+                        Text("Reset Catalog to Bundled 9,240+ Funds")
                     }
                 }
             }
@@ -436,7 +436,7 @@ fun SyncScreen(
             onDismissRequest = { showResetConfirm = false },
             title = { Text("Reset Local Catalog?") },
             text = {
-                Text("This reloads the bundled 8,200+ active mutual fund catalog and 38-fund historical seed. Your watchlist, compare list, and portfolio transactions are kept.")
+                Text("This reloads the bundled 9,240+ active 2026 mutual fund catalog and the 2006–2026 historical seed (40 popular funds). Your watchlist, compare list, and portfolio transactions are kept.")
             },
             confirmButton = {
                 Button(onClick = {

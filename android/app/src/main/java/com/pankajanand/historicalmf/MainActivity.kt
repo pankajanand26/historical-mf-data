@@ -113,7 +113,7 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
             ) {
                 CircularProgressIndicator()
                 Text(
-                    "Loading 8,200+ mutual funds...",
+                    "Loading mutual fund catalog...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

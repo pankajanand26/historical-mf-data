@@ -75,8 +75,8 @@ class MfRepository(private val context: Context) {
     }
 
     /**
-     * Loads the bundled historical seed (38 funds, 2019–2026) AND the full AMFI catalog
-     * (8,242+ active funds across latest 2 trading days). Safe for upgrading v1.0.0 users
+     * Loads the bundled historical seed (40 popular funds, 2006–2026) AND the full AMFI catalog
+     * (9,240+ active scheme plans across 56 AMCs). Safe for upgrading earlier versions
      * without losing watchlist, compare list, or portfolio transactions.
      */
     suspend fun ensureSeedLoaded() = withContext(Dispatchers.IO) {
@@ -89,7 +89,7 @@ class MfRepository(private val context: Context) {
             loadAssetCsv("catalog_latest.csv")
             dbHelper.setMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED, "true")
             dbHelper.refreshLatestNavForAllSchemes()
-            dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled 2026 AMFI Catalog (9,240+ funds) — Sync GitHub Release for full history")
+            dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Catalog (9,240+ funds, 2006–2026 seed) — Sync GitHub Release for all history")
             dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
             notifyChanged()
         }
@@ -114,7 +114,7 @@ class MfRepository(private val context: Context) {
         dbHelper.refreshLatestNavForAllSchemes()
         dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
         dbHelper.setMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED, "true")
-        dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Catalog (8,200+ funds)")
+        dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Catalog (9,240+ funds, 2006–2026 seed)")
         dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
         notifyChanged()
         seedCount + catCount

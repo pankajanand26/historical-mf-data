@@ -260,12 +260,13 @@ fun RangeSelectorRow(
                     .clip(RoundedCornerShape(7.dp))
                     .background(if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent)
                     .clickable { onSelect(range) }
-                    .padding(vertical = 6.dp),
+                    .padding(vertical = 6.dp, horizontal = 1.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = range.label,
-                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    style = MaterialTheme.typography.labelSmall,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                     color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -275,7 +276,7 @@ fun RangeSelectorRow(
 }
 
 /**
- * Live SQL-backed searchable picker that searches across ALL 8,200+ schemes in SQLite.
+ * Live SQL-backed searchable picker that searches across ALL 9,240+ schemes in SQLite.
  */
 @Composable
 fun SchemePickerDialog(
