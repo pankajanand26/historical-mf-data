@@ -74,16 +74,12 @@ class MfRepository(private val context: Context) {
         val needsSeed = !dbHelper.isSeeded()
         val needsFullCatalog = dbHelper.getMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED) != "true"
         if (needsSeed || needsFullCatalog) {
-            if (needsSeed) {
-                loadAssetCsv("seed_nav.csv")
-                dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
-            }
-            if (needsFullCatalog) {
-                loadAssetCsv("catalog_latest.csv")
-                dbHelper.setMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED, "true")
-            }
+            loadAssetCsv("seed_nav.csv")
+            dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
+            loadAssetCsv("catalog_latest.csv")
+            dbHelper.setMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED, "true")
             dbHelper.refreshLatestNavForAllSchemes()
-            dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Catalog (8,200+ funds) — Sync GitHub Release for full history")
+            dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled 2026 AMFI Catalog (9,240+ funds) — Sync GitHub Release for full history")
             dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
             notifyChanged()
         }

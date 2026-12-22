@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.2.0
+          TAG: android-v1.2.1
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.2.0" \
-              --notes "Adds typo-tolerant fuzzy search (ignores special characters, hyphens, ampersands, spacing, and word order) plus interactive Rolling Returns (\`1M\`, \`3M\`, \`6M\`, \`1Y\`, \`3Y\`, \`5Y\`) with distribution bars and Compare averages. Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
+              --title "MF Explorer Android v1.2.1" \
+              --notes "Fixes missing schemes that do not report NAV on every calendar day (adds ~998 missing 2026 schemes including Parag Parikh Flexi Cap Fund Direct/Regular, ICICI Contra, Kotak Technology, international FoFs & ETFs) — total **9,240+ active 2026 funds** bundled offline plus PPFAS Flexi Cap historical NAVs (2019–2026). Includes fuzzy search and rolling returns (\`1M\`–\`5Y\`). Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
           fi

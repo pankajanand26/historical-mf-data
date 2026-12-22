@@ -776,11 +776,11 @@ class MfDatabaseHelper(private val context: Context) :
 
     companion object {
         const val DB_NAME = "mf_explorer.db"
-        const val DB_VERSION = 2
+        const val DB_VERSION = 3
         const val META_LAST_SYNC = "last_sync_time"
         const val META_DATA_SOURCE = "data_source"
         const val META_SEED_LOADED = "seed_loaded"
-        const val META_FULL_CATALOG_LOADED = "full_catalog_loaded"
+        const val META_FULL_CATALOG_LOADED = "full_catalog_2026_v2"
         const val META_THEME_MODE = "theme_mode"
     }
 }
