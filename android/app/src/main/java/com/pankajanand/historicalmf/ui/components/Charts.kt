@@ -52,7 +52,7 @@ import com.pankajanand.historicalmf.domain.AllocationSlice
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.SimulationPoint
-import com.pankajanand.historicalmf.ui.theme.ChartSeriesColors
+import com.pankajanand.historicalmf.ui.theme.chartSeriesColors
 import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
 import java.time.LocalDate
@@ -392,9 +392,22 @@ fun NavHistoryChart(
 @Composable
 fun NormalizedCompareChart(
     seriesList: List<Pair<String, List<Pair<LocalDate, Double>>>>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    colorIndices: List<Int>? = null
 ) {
-    val nonEmpty = seriesList.filter { it.second.size >= 2 }
+    val nonEmpty = remember(seriesList, colorIndices) {
+        seriesList.mapIndexedNotNull { i, (name, rawPts) ->
+            val cleaned = rawPts
+                .filter { it.second.isFinite() }
+                .distinctBy { it.first }
+                .sortedBy { it.first }
+            if (cleaned.size >= 2) {
+                Triple(name, cleaned, colorIndices?.getOrNull(i) ?: i)
+            } else {
+                null
+            }
+        }
+    }
     if (nonEmpty.isEmpty()) {
         Box(
             modifier = modifier
@@ -411,16 +424,17 @@ fun NormalizedCompareChart(
         return
     }
 
-    val minDate = nonEmpty.minOf { it.second.first().first }.toEpochDay().toDouble()
-    val maxDate = nonEmpty.maxOf { it.second.last().first }.toEpochDay().toDouble()
-    val dateSpan = (maxDate - minDate).let { if (it < 1.0) 1.0 else it }
+    val seriesColors = chartSeriesColors()
+    val minDate = remember(nonEmpty) { nonEmpty.minOf { it.second.first().first }.toEpochDay().toDouble() }
+    val maxDate = remember(nonEmpty) { nonEmpty.maxOf { it.second.last().first }.toEpochDay().toDouble() }
+    val dateSpan = remember(minDate, maxDate) { (maxDate - minDate).let { if (it < 1.0) 1.0 else it } }
 
-    val minVal = nonEmpty.minOf { s -> s.second.minOf { it.second } }
-    val maxVal = nonEmpty.maxOf { s -> s.second.maxOf { it.second } }
-    val valSpan = (maxVal - minVal).let { if (it < 1e-6) 1.0 else it }
+    val minVal = remember(nonEmpty) { nonEmpty.minOf { s -> s.second.minOf { it.second } } }
+    val maxVal = remember(nonEmpty) { nonEmpty.maxOf { s -> s.second.maxOf { it.second } } }
+    val valSpan = remember(minVal, maxVal) { (maxVal - minVal).let { if (it < 1e-6) 1.0 else it } }
 
     val epochsList = remember(nonEmpty) {
-        nonEmpty.map { (_, pts) -> DoubleArray(pts.size) { pts[it].first.toEpochDay().toDouble() } }
+        nonEmpty.map { (_, pts, _) -> DoubleArray(pts.size) { pts[it].first.toEpochDay().toDouble() } }
     }
     var scrubEpoch by remember(nonEmpty) { mutableStateOf<Double?>(null) }
 
@@ -510,8 +524,14 @@ fun NormalizedCompareChart(
             fun xForEpoch(ep: Double) = (((ep - minDate) / dateSpan).toFloat().coerceIn(0f, 1f)) * w
             fun yFor(v: Double) = padTop + chartH - (((v - minVal) / valSpan).toFloat() * chartH)
 
-            nonEmpty.forEachIndexed { idx, (_, pts) ->
-                val color = ChartSeriesColors[idx % ChartSeriesColors.size]
+            nonEmpty.forEachIndexed { slot, (_, pts, colorIdx) ->
+                val color = seriesColors[colorIdx % seriesColors.size]
+                val strokeWidthDp = when (slot) {
+                    0 -> 2.8.dp
+                    1 -> 2.3.dp
+                    2 -> 1.9.dp
+                    else -> 1.6.dp
+                }
                 val path = Path()
                 pts.forEachIndexed { i, (d, v) ->
                     val x = xForEpoch(d.toEpochDay().toDouble())
@@ -521,15 +541,32 @@ fun NormalizedCompareChart(
                 drawPath(
                     path = path,
                     color = color,
-                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = strokeWidthDp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
+                // Draw subtle start & end dots so even short or closely overlapping curves stay visibly marked
+                val startOffset = Offset(xForEpoch(pts.first().first.toEpochDay().toDouble()), yFor(pts.first().second))
+                val endOffset = Offset(xForEpoch(pts.last().first.toEpochDay().toDouble()), yFor(pts.last().second))
+                drawCircle(color = color, radius = 2.6.dp.toPx(), center = startOffset)
+                drawCircle(color = tooltipBg, radius = 4.6.dp.toPx(), center = endOffset)
+                drawCircle(color = color, radius = 3.2.dp.toPx(), center = endOffset)
             }
 
             val activeEp = scrubEpoch
             if (activeEp != null) {
-                val primaryIdx = findNearestEpochIndex(epochsList.first(), activeEp)
-                val primaryEp = epochsList.first()[primaryIdx]
-                val primaryVal = nonEmpty.first().second[primaryIdx].second
+                var bestSeriesIdx = 0
+                var bestPointIdx = findNearestEpochIndex(epochsList[0], activeEp)
+                var bestDist = abs(epochsList[0][bestPointIdx] - activeEp)
+                for (sIdx in 1 until epochsList.size) {
+                    val pIdx = findNearestEpochIndex(epochsList[sIdx], activeEp)
+                    val d = abs(epochsList[sIdx][pIdx] - activeEp)
+                    if (d < bestDist) {
+                        bestDist = d
+                        bestSeriesIdx = sIdx
+                        bestPointIdx = pIdx
+                    }
+                }
+                val primaryEp = epochsList[bestSeriesIdx][bestPointIdx]
+                val primaryVal = nonEmpty[bestSeriesIdx].second[bestPointIdx].second
                 val crossX = xForEpoch(primaryEp)
                 val crossY = yFor(primaryVal)
                 drawDottedCrosshair(crossX, crossY, labelColor)
@@ -537,13 +574,13 @@ fun NormalizedCompareChart(
                 val tipLines = mutableListOf<Pair<String, Color>>(
                     LocalDate.ofEpochDay(primaryEp.toLong()).format(chartDateFmt) to labelColor
                 )
-                nonEmpty.forEachIndexed { idx, (name, pts) ->
-                    val color = ChartSeriesColors[idx % ChartSeriesColors.size]
+                nonEmpty.forEachIndexed { idx, (name, pts, colorIdx) ->
+                    val color = seriesColors[colorIdx % seriesColors.size]
                     val pIdx = findNearestEpochIndex(epochsList[idx], primaryEp)
                     val (d, v) = pts[pIdx]
                     val px = xForEpoch(d.toEpochDay().toDouble())
                     val py = yFor(v)
-                    drawCircle(color = Color.White, radius = 5.dp.toPx(), center = Offset(px, py))
+                    drawCircle(color = tooltipBg, radius = 5.dp.toPx(), center = Offset(px, py))
                     drawCircle(color = color, radius = 3.5.dp.toPx(), center = Offset(px, py))
                     val shortName = name.take(14) + if (name.length > 14) "…" else ""
                     tipLines.add("$shortName: ${String.format("%.1f (%+.1f%%)", v, v - 100.0)}" to color)
@@ -551,10 +588,22 @@ fun NormalizedCompareChart(
                 drawChartTooltip(textMeasurer, tipLines, crossX, tooltipBg, tooltipBorder)
             }
         }
+        Spacer(Modifier.height(4.dp))
+        val startDate = LocalDate.ofEpochDay(minDate.toLong())
+        val midDate = LocalDate.ofEpochDay((minDate + dateSpan * 0.5).toLong())
+        val endDate = LocalDate.ofEpochDay(maxDate.toLong())
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(startDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(midDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(endDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+        }
         Spacer(Modifier.height(8.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            nonEmpty.forEachIndexed { idx, (name, pts) ->
-                val color = ChartSeriesColors[idx % ChartSeriesColors.size]
+            nonEmpty.forEach { (name, pts, colorIdx) ->
+                val color = seriesColors[colorIdx % seriesColors.size]
                 val endVal = pts.last().second
                 val pct = endVal - 100.0
                 Row(
@@ -766,6 +815,7 @@ fun AllocationBreakdownCard(
     modifier: Modifier = Modifier
 ) {
     if (slices.isEmpty()) return
+    val seriesColors = chartSeriesColors()
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Stacked horizontal bar
         Row(
@@ -775,7 +825,7 @@ fun AllocationBreakdownCard(
                 .clip(RoundedCornerShape(5.dp))
         ) {
             slices.take(6).forEachIndexed { idx, s ->
-                val color = ChartSeriesColors[idx % ChartSeriesColors.size]
+                val color = seriesColors[idx % seriesColors.size]
                 if (s.percent > 0.5) {
                     Box(
                         modifier = Modifier
@@ -787,7 +837,7 @@ fun AllocationBreakdownCard(
             }
         }
         slices.take(6).forEachIndexed { idx, s ->
-            val color = ChartSeriesColors[idx % ChartSeriesColors.size]
+            val color = seriesColors[idx % seriesColors.size]
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -1202,9 +1252,23 @@ fun DrawdownChart(
 @Composable
 fun MultiRollingCompareChart(
     seriesList: List<Pair<String, com.pankajanand.historicalmf.domain.RollingReturnSummary>>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    colorIndices: List<Int>? = null
 ) {
-    if (seriesList.isEmpty()) {
+    val nonEmpty = remember(seriesList, colorIndices) {
+        seriesList.mapIndexedNotNull { i, (name, summary) ->
+            val cleaned = summary.points
+                .filter { it.returnPercent.isFinite() }
+                .distinctBy { it.endDate }
+                .sortedBy { it.endDate }
+            if (cleaned.size >= 2) {
+                Triple(name, summary to cleaned, colorIndices?.getOrNull(i) ?: i)
+            } else {
+                null
+            }
+        }
+    }
+    if (nonEmpty.isEmpty()) {
         Box(modifier = modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
             Text(
                 "Not enough history across selected funds for this rolling window",
@@ -1215,17 +1279,21 @@ fun MultiRollingCompareChart(
         return
     }
 
-    val minDate = seriesList.minOf { it.second.points.first().endDate }.toEpochDay().toDouble()
-    val maxDate = seriesList.maxOf { it.second.points.last().endDate }.toEpochDay().toDouble()
-    val dateSpan = (maxDate - minDate).coerceAtLeast(1.0)
-    val minVal = minOf(seriesList.minOf { it.second.min }, 0.0)
-    val maxVal = maxOf(seriesList.maxOf { it.second.max }, 0.0)
-    val valSpan = (maxVal - minVal).coerceAtLeast(1.0)
+    val seriesColors = chartSeriesColors()
+    val minDate = remember(nonEmpty) { nonEmpty.minOf { it.second.second.first().endDate }.toEpochDay().toDouble() }
+    val maxDate = remember(nonEmpty) { nonEmpty.maxOf { it.second.second.last().endDate }.toEpochDay().toDouble() }
+    val dateSpan = remember(minDate, maxDate) { (maxDate - minDate).coerceAtLeast(1.0) }
+    val minVal = remember(nonEmpty) { minOf(nonEmpty.minOf { s -> s.second.second.minOf { it.returnPercent } }, 0.0) }
+    val maxVal = remember(nonEmpty) { maxOf(nonEmpty.maxOf { s -> s.second.second.maxOf { it.returnPercent } }, 0.0) }
+    val valSpan = remember(minVal, maxVal) { (maxVal - minVal).coerceAtLeast(1.0) }
 
-    val epochsList = remember(seriesList) {
-        seriesList.map { (_, summary) -> DoubleArray(summary.points.size) { summary.points[it].endDate.toEpochDay().toDouble() } }
+    val epochsList = remember(nonEmpty) {
+        nonEmpty.map { (_, pair, _) ->
+            val pts = pair.second
+            DoubleArray(pts.size) { pts[it].endDate.toEpochDay().toDouble() }
+        }
     }
-    var scrubEpoch by remember(seriesList) { mutableStateOf<Double?>(null) }
+    var scrubEpoch by remember(nonEmpty) { mutableStateOf<Double?>(null) }
 
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1244,7 +1312,7 @@ fun MultiRollingCompareChart(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(200.dp)
-                .pointerInput(seriesList) {
+                .pointerInput(nonEmpty) {
                     detectTapGestures(
                         onPress = { offset ->
                             val frac = (offset.x / size.width).coerceIn(0f, 1f)
@@ -1254,7 +1322,7 @@ fun MultiRollingCompareChart(
                         }
                     )
                 }
-                .pointerInput(seriesList) {
+                .pointerInput(nonEmpty) {
                     detectHorizontalDragGestures(
                         onDragEnd = { scrubEpoch = null },
                         onDragCancel = { scrubEpoch = null },
@@ -1282,22 +1350,45 @@ fun MultiRollingCompareChart(
             val zeroY = yFor(0.0)
             drawLine(color = labelColor.copy(alpha = 0.55f), start = Offset(0f, zeroY), end = Offset(w, zeroY), strokeWidth = 1.2.dp.toPx())
 
-            seriesList.forEachIndexed { idx, (_, summary) ->
-                val color = ChartSeriesColors[idx % ChartSeriesColors.size]
+            nonEmpty.forEachIndexed { slot, (_, pair, colorIdx) ->
+                val pts = pair.second
+                val color = seriesColors[colorIdx % seriesColors.size]
+                val strokeWidthDp = when (slot) {
+                    0 -> 2.6.dp
+                    1 -> 2.2.dp
+                    2 -> 1.8.dp
+                    else -> 1.5.dp
+                }
                 val path = Path()
-                summary.points.forEachIndexed { i, p ->
+                pts.forEachIndexed { i, p ->
                     val x = xForEpoch(p.endDate.toEpochDay().toDouble())
                     val y = yFor(p.returnPercent)
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
-                drawPath(path = path, color = color, style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(path = path, color = color, style = Stroke(width = strokeWidthDp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                val startOffset = Offset(xForEpoch(pts.first().endDate.toEpochDay().toDouble()), yFor(pts.first().returnPercent))
+                val endOffset = Offset(xForEpoch(pts.last().endDate.toEpochDay().toDouble()), yFor(pts.last().returnPercent))
+                drawCircle(color = color, radius = 2.4.dp.toPx(), center = startOffset)
+                drawCircle(color = tooltipBg, radius = 4.4.dp.toPx(), center = endOffset)
+                drawCircle(color = color, radius = 3.0.dp.toPx(), center = endOffset)
             }
 
             val activeEp = scrubEpoch
             if (activeEp != null) {
-                val primaryIdx = findNearestEpochIndex(epochsList.first(), activeEp)
-                val primaryEp = epochsList.first()[primaryIdx]
-                val primaryVal = seriesList.first().second.points[primaryIdx].returnPercent
+                var bestSeriesIdx = 0
+                var bestPointIdx = findNearestEpochIndex(epochsList[0], activeEp)
+                var bestDist = abs(epochsList[0][bestPointIdx] - activeEp)
+                for (sIdx in 1 until epochsList.size) {
+                    val pIdx = findNearestEpochIndex(epochsList[sIdx], activeEp)
+                    val d = abs(epochsList[sIdx][pIdx] - activeEp)
+                    if (d < bestDist) {
+                        bestDist = d
+                        bestSeriesIdx = sIdx
+                        bestPointIdx = pIdx
+                    }
+                }
+                val primaryEp = epochsList[bestSeriesIdx][bestPointIdx]
+                val primaryVal = nonEmpty[bestSeriesIdx].second.second[bestPointIdx].returnPercent
                 val crossX = xForEpoch(primaryEp)
                 val crossY = yFor(primaryVal)
                 drawDottedCrosshair(crossX, crossY, labelColor)
@@ -1305,13 +1396,13 @@ fun MultiRollingCompareChart(
                 val tipLines = mutableListOf<Pair<String, Color>>(
                     LocalDate.ofEpochDay(primaryEp.toLong()).format(chartDateFmt) to labelColor
                 )
-                seriesList.forEachIndexed { idx, (name, summary) ->
-                    val color = ChartSeriesColors[idx % ChartSeriesColors.size]
+                nonEmpty.forEachIndexed { idx, (name, pair, colorIdx) ->
+                    val color = seriesColors[colorIdx % seriesColors.size]
                     val pIdx = findNearestEpochIndex(epochsList[idx], primaryEp)
-                    val pt = summary.points[pIdx]
+                    val pt = pair.second[pIdx]
                     val px = xForEpoch(pt.endDate.toEpochDay().toDouble())
                     val py = yFor(pt.returnPercent)
-                    drawCircle(color = Color.White, radius = 5.dp.toPx(), center = Offset(px, py))
+                    drawCircle(color = tooltipBg, radius = 5.dp.toPx(), center = Offset(px, py))
                     drawCircle(color = color, radius = 3.5.dp.toPx(), center = Offset(px, py))
                     val shortName = name.take(14) + if (name.length > 14) "…" else ""
                     tipLines.add("$shortName: ${FinanceMath.formatPercent(pt.returnPercent)}" to color)
@@ -1319,10 +1410,23 @@ fun MultiRollingCompareChart(
                 drawChartTooltip(textMeasurer, tipLines, crossX, tooltipBg, tooltipBorder)
             }
         }
+        Spacer(Modifier.height(4.dp))
+        val startDate = LocalDate.ofEpochDay(minDate.toLong())
+        val midDate = LocalDate.ofEpochDay((minDate + dateSpan * 0.5).toLong())
+        val endDate = LocalDate.ofEpochDay(maxDate.toLong())
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(startDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(midDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(endDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+        }
         Spacer(Modifier.height(8.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            seriesList.forEachIndexed { idx, (name, summary) ->
-                val color = ChartSeriesColors[idx % ChartSeriesColors.size]
+            nonEmpty.forEach { (name, pair, colorIdx) ->
+                val summary = pair.first
+                val color = seriesColors[colorIdx % seriesColors.size]
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(9.dp).clip(CircleShape).background(color))
                     Spacer(Modifier.width(7.dp))

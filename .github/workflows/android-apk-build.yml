@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.6.1
+          TAG: android-v1.6.2
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.6.1" \
-              --notes "Removes the Freefincal Category Rankings page and its navigation entry points on Home and Explore, along with unused ranking helpers. Keeps SEBI 2026 category filtering in Explore, Watchlist Compare fixes (common-date alignment, history-aware picker, range/Rf metrics), interactive chart tooltips with dotted crosshairs, Drawdown audit/ATH toggle, and per-fund analytics on Scheme Detail & Compare. Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
+              --title "MF Explorer Android v1.6.2" \
+              --notes "Fixes missing and invisible lines in Watchlist Compare graphs (Normalized Growth & Rolling Return Comparison): replaces near-black chart series color #0F172A with high-contrast Light/Dark palettes (Cobalt, Violet, Emerald, Amber, Rose, Cyan), fixes Common Dates overlap collapsing when 2-point catalog funds are compared with full-history funds, preserves consistent series colors across chips and both charts, disambiguates duplicate scheme names (Direct/Regular), draws stepped stroke widths with start/end marker dots and X-axis dates, and notes excluded funds clearly. Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
           fi

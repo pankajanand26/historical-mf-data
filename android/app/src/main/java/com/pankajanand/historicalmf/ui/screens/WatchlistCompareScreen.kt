@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -70,6 +72,7 @@ import com.pankajanand.historicalmf.ui.components.RangeSelectorRow
 import com.pankajanand.historicalmf.ui.components.SchemeDenseRow
 import com.pankajanand.historicalmf.ui.components.SchemePickerDialog
 import com.pankajanand.historicalmf.ui.components.TagBadge
+import com.pankajanand.historicalmf.ui.theme.chartSeriesColors
 import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
 import kotlinx.coroutines.launch
@@ -80,6 +83,35 @@ private data class CompareFundAnalytics(
     val returns: ReturnsSummary,
     val rangeRisk: RiskMetrics
 )
+
+private data class NormalizedCompareData(
+    val series: List<Pair<String, List<Pair<java.time.LocalDate, Double>>>>,
+    val colorIndices: List<Int>,
+    val overlapDates: Pair<java.time.LocalDate, java.time.LocalDate>?,
+    val excludedNotes: List<String>
+)
+
+private data class RollingCompareData(
+    val series: List<Pair<String, com.pankajanand.historicalmf.domain.RollingReturnSummary>>,
+    val colorIndices: List<Int>,
+    val excludedNotes: List<String>
+)
+
+private fun buildCompareLabels(schemes: List<Scheme>): Map<Int, String> {
+    val nameCounts = schemes.groupingBy { it.schemeName }.eachCount()
+    val firstPass = schemes.map { s ->
+        val base = if ((nameCounts[s.schemeName] ?: 0) > 1) {
+            "${s.schemeName} (${s.plan})"
+        } else {
+            s.schemeName
+        }
+        s.schemeCode to base
+    }
+    val labelCounts = firstPass.groupingBy { it.second }.eachCount()
+    return firstPass.associate { (code, label) ->
+        code to if ((labelCounts[label] ?: 0) > 1) "$label #$code" else label
+    }
+}
 
 @Composable
 fun WatchlistCompareScreen(
@@ -151,33 +183,102 @@ fun WatchlistCompareScreen(
         compareAnalytics.filter { it.history.size < 6 }
     }
 
-    // Common overlapping window calculation for apples-to-apples Base-100 comparison
-    val (normalizedSeries, commonOverlapDates) = remember(compareAnalytics, compareRange, alignCommonPeriod) {
-        val ranged = compareAnalytics
-            .filter { it.history.size >= 2 }
-            .map { item -> item.scheme.schemeName to FinanceMath.filterByRange(item.history, compareRange) }
-            .filter { it.second.size >= 2 }
+    val compareLabels = remember(compareList) { buildCompareLabels(compareList) }
+    val seriesColors = chartSeriesColors()
+
+    // Common overlapping window calculation for apples-to-apples Base-100 comparison.
+    // Ignore low-history (< 6 pts) funds when computing commonStart/commonEnd so a 2-pt
+    // catalog-only fund cannot collapse or drop full-history funds.
+    val normalizedData = remember(compareAnalytics, compareLabels, compareRange, alignCommonPeriod) {
+        val ranged = mutableListOf<Triple<Int, String, List<NavPoint>>>()
+        val baseExcluded = mutableListOf<String>()
+
+        compareAnalytics.forEachIndexed { idx, item ->
+            val label = compareLabels[item.scheme.schemeCode] ?: item.scheme.schemeName
+            val cleaned = FinanceMath.filterByRange(item.history, compareRange)
+                .filter { it.nav > 0.0 && it.nav.isFinite() }
+                .distinctBy { it.date }
+                .sortedBy { it.date }
+            if (cleaned.size >= 2) {
+                ranged.add(Triple(idx, label, cleaned))
+            } else {
+                baseExcluded.add("${label.take(22)} (${item.history.size} pts)")
+            }
+        }
 
         if (ranged.isEmpty()) {
-            emptyList<Pair<String, List<Pair<java.time.LocalDate, Double>>>>() to null
+            NormalizedCompareData(emptyList(), emptyList(), null, baseExcluded)
         } else if (alignCommonPeriod && ranged.size >= 2) {
-            val commonStart = ranged.maxOf { it.second.first().date }
-            val commonEnd = ranged.minOf { it.second.last().date }
+            val richFunds = ranged.filter { it.third.size >= 6 }
+            val overlapPool = when {
+                richFunds.size >= 2 -> richFunds
+                richFunds.size == 1 -> richFunds
+                else -> ranged
+            }
+            val commonStart = overlapPool.maxOf { it.third.first().date }
+            val commonEnd = overlapPool.minOf { it.third.last().date }
+
             if (commonEnd.isAfter(commonStart)) {
-                val aligned = ranged.mapNotNull { (name, pts) ->
+                val alignedSeries = mutableListOf<Pair<String, List<Pair<java.time.LocalDate, Double>>>>()
+                val alignedColors = mutableListOf<Int>()
+                val excluded = baseExcluded.toMutableList()
+
+                for ((idx, label, pts) in ranged) {
                     val sliced = pts.filter { !it.date.isBefore(commonStart) && !it.date.isAfter(commonEnd) }
-                    if (sliced.size >= 2) name to FinanceMath.normalizeSeriesTo100(sliced) else null
+                    if (sliced.size >= 2) {
+                        val norm = FinanceMath.normalizeSeriesTo100(sliced)
+                        if (norm.size >= 2) {
+                            alignedSeries.add(label to norm)
+                            alignedColors.add(idx)
+                        } else {
+                            excluded.add("${label.take(22)} (no valid NAVs in window)")
+                        }
+                    } else {
+                        val reason = if (pts.size < 6) "only ${pts.size} pts" else "no overlap in range"
+                        excluded.add("${label.take(22)} ($reason)")
+                    }
                 }
-                if (aligned.size >= 2) {
-                    aligned to (commonStart to commonEnd)
+
+                if (alignedSeries.isNotEmpty()) {
+                    val datesLabel = if (alignedSeries.size >= 2 && richFunds.size >= 2) {
+                        commonStart to commonEnd
+                    } else null
+                    NormalizedCompareData(alignedSeries, alignedColors, datesLabel, excluded)
                 } else {
-                    ranged.map { (name, pts) -> name to FinanceMath.normalizeSeriesTo100(pts) } to null
+                    val fallback = ranged.mapNotNull { (idx, label, pts) ->
+                        val norm = FinanceMath.normalizeSeriesTo100(pts)
+                        if (norm.size >= 2) Triple(idx, label, norm) else null
+                    }
+                    NormalizedCompareData(
+                        series = fallback.map { it.second to it.third },
+                        colorIndices = fallback.map { it.first },
+                        overlapDates = null,
+                        excludedNotes = baseExcluded
+                    )
                 }
             } else {
-                ranged.map { (name, pts) -> name to FinanceMath.normalizeSeriesTo100(pts) } to null
+                val fallback = ranged.mapNotNull { (idx, label, pts) ->
+                    val norm = FinanceMath.normalizeSeriesTo100(pts)
+                    if (norm.size >= 2) Triple(idx, label, norm) else null
+                }
+                NormalizedCompareData(
+                    series = fallback.map { it.second to it.third },
+                    colorIndices = fallback.map { it.first },
+                    overlapDates = null,
+                    excludedNotes = baseExcluded
+                )
             }
         } else {
-            ranged.map { (name, pts) -> name to FinanceMath.normalizeSeriesTo100(pts) } to null
+            val all = ranged.mapNotNull { (idx, label, pts) ->
+                val norm = FinanceMath.normalizeSeriesTo100(pts)
+                if (norm.size >= 2) Triple(idx, label, norm) else null
+            }
+            NormalizedCompareData(
+                series = all.map { it.second to it.third },
+                colorIndices = all.map { it.first },
+                overlapDates = null,
+                excludedNotes = baseExcluded
+            )
         }
     }
 
@@ -340,8 +441,10 @@ fun WatchlistCompareScreen(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        compareAnalytics.forEach { a ->
+                        compareAnalytics.forEachIndexed { idx, a ->
                             val pts = a.history.size
+                            val chipColor = seriesColors[idx % seriesColors.size]
+                            val chipLabel = compareLabels[a.scheme.schemeCode] ?: a.scheme.schemeName
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.surface,
@@ -351,9 +454,16 @@ fun WatchlistCompareScreen(
                                     modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Box(
+                                        Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(chipColor)
+                                    )
+                                    Spacer(Modifier.width(7.dp))
                                     Column {
                                         Text(
-                                            a.scheme.schemeName.take(20),
+                                            chipLabel.take(20),
                                             style = MaterialTheme.typography.labelMedium,
                                             maxLines = 1
                                         )
@@ -429,24 +539,44 @@ fun WatchlistCompareScreen(
                                     label = { Text(if (alignCommonPeriod) "Common Dates" else "Individual", style = MaterialTheme.typography.labelSmall) }
                                 )
                             }
-                            commonOverlapDates?.let { (start, end) ->
+                            normalizedData.overlapDates?.let { (start, end) ->
                                 Text(
                                     "Aligned overlapping window: $start → $end (all funds start at 100)",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            NormalizedCompareChart(seriesList = normalizedSeries)
+                            NormalizedCompareChart(
+                                seriesList = normalizedData.series,
+                                colorIndices = normalizedData.colorIndices
+                            )
+                            if (normalizedData.excludedNotes.isNotEmpty()) {
+                                Text(
+                                    "Not plotted: ${normalizedData.excludedNotes.joinToString(" · ")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             RangeSelectorRow(selected = compareRange, onSelect = { compareRange = it })
                         }
                     }
 
                     // 2. Rolling Return Comparison Overlay Chart (1M..5Y)
-                    val rollingSeries = remember(compareAnalytics, rollingCompareWindow) {
-                        compareAnalytics.mapNotNull { item ->
+                    val rollingData = remember(compareAnalytics, compareLabels, rollingCompareWindow) {
+                        val series = mutableListOf<Pair<String, com.pankajanand.historicalmf.domain.RollingReturnSummary>>()
+                        val colorIndices = mutableListOf<Int>()
+                        val excluded = mutableListOf<String>()
+                        compareAnalytics.forEachIndexed { idx, item ->
+                            val label = compareLabels[item.scheme.schemeCode] ?: item.scheme.schemeName
                             val rr = FinanceMath.calculateRollingReturns(item.history, rollingCompareWindow)
-                            if (rr != null) item.scheme.schemeName to rr else null
+                            if (rr != null && rr.points.size >= 2) {
+                                series.add(label to rr)
+                                colorIndices.add(idx)
+                            } else {
+                                excluded.add("${label.take(22)} (needs ${rollingCompareWindow.label} history)")
+                            }
                         }
+                        RollingCompareData(series, colorIndices, excluded)
                     }
                     CleanCard {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -485,7 +615,17 @@ fun WatchlistCompareScreen(
                                     }
                                 }
                             }
-                            MultiRollingCompareChart(seriesList = rollingSeries)
+                            MultiRollingCompareChart(
+                                seriesList = rollingData.series,
+                                colorIndices = rollingData.colorIndices
+                            )
+                            if (rollingData.excludedNotes.isNotEmpty()) {
+                                Text(
+                                    "Not plotted: ${rollingData.excludedNotes.joinToString(" · ")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
 

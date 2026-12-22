@@ -42,10 +42,25 @@ val LossBgDark = Color(0xFF450A0A)
 
 val ChartSeriesColors = listOf(
     Color(0xFF2563EB), // Cobalt
-    Color(0xFF0F172A), // Slate
+    Color(0xFF7C3AED), // Violet (replaces near-black Slate #0F172A)
     Color(0xFF16A34A), // Emerald
-    Color(0xFFD97706)  // Amber
+    Color(0xFFD97706), // Amber
+    Color(0xFFE11D48), // Rose
+    Color(0xFF0891B2)  // Cyan
 )
+
+val ChartSeriesColorsDark = listOf(
+    Color(0xFF60A5FA), // Sky Blue
+    Color(0xFFC084FC), // Bright Violet
+    Color(0xFF4ADE80), // Bright Emerald
+    Color(0xFFFBBF24), // Bright Amber
+    Color(0xFFFB7185), // Bright Rose
+    Color(0xFF22D3EE)  // Bright Cyan
+)
+
+@Composable
+fun chartSeriesColors(): List<Color> =
+    if (LocalIsDarkTheme.current) ChartSeriesColorsDark else ChartSeriesColors
 
 val LocalIsDarkTheme = staticCompositionLocalOf { false }
 
