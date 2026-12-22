@@ -324,7 +324,7 @@ fun SchemePickerDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Search name, code, ISIN, AMC...") },
+                    placeholder = { Text("Fuzzy search name, code, ISIN, AMC...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),

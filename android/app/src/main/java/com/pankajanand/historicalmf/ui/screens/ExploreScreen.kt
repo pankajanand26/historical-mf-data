@@ -173,7 +173,7 @@ fun ExploreScreen(
                     OutlinedTextField(
                         value = filter.query,
                         onValueChange = { filter = filter.copy(query = it) },
-                        placeholder = { Text("Search name, scheme code, ISIN, AMC...") },
+                        placeholder = { Text("Fuzzy search (e.g. hdfc midcap, parag flexi, ISIN)") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(19.dp)) },
                         trailingIcon = {
                             if (filter.query.isNotEmpty()) {

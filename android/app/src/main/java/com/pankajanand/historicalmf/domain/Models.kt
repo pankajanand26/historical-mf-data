@@ -249,3 +249,39 @@ enum class ThemeMode(val key: String, val label: String) {
             entries.firstOrNull { it.key == key } ?: LIGHT
     }
 }
+
+enum class RollingWindow(val label: String, val months: Long, val annualized: Boolean) {
+    ONE_MONTH("1M", 1, false),
+    THREE_MONTHS("3M", 3, false),
+    SIX_MONTHS("6M", 6, false),
+    ONE_YEAR("1Y", 12, false),
+    THREE_YEARS("3Y", 36, true),
+    FIVE_YEARS("5Y", 60, true)
+}
+
+data class RollingReturnPoint(
+    val startDate: LocalDate,
+    val endDate: LocalDate,
+    val returnPercent: Double
+)
+
+data class ReturnBucket(
+    val label: String,
+    val count: Int,
+    val percent: Double
+)
+
+data class RollingReturnSummary(
+    val window: RollingWindow,
+    val points: List<RollingReturnPoint>,
+    val average: Double,
+    val median: Double,
+    val min: Double,
+    val minPoint: RollingReturnPoint,
+    val max: Double,
+    val maxPoint: RollingReturnPoint,
+    val positiveCount: Int,
+    val negativeCount: Int,
+    val positivePercent: Double,
+    val buckets: List<ReturnBucket>
+)

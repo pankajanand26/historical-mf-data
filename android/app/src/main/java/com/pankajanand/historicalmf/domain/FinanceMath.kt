@@ -402,6 +402,100 @@ object FinanceMath {
         return sorted.map { it.date to (it.nav / base) * 100.0 }
     }
 
+    /**
+     * Computes overlapping rolling returns across all available windows of length [window].
+     * Uses absolute returns for windows <= 1Y and annualized CAGR for > 1Y (3Y, 5Y).
+     * Runs in O(N) time using a two-pointer scan.
+     */
+    fun calculateRollingReturns(
+        rawPoints: List<NavPoint>,
+        window: RollingWindow
+    ): RollingReturnSummary? {
+        val points = rawPoints.filter { it.nav > 0.0 }.sortedBy { it.date }
+        if (points.size < 2) return null
+
+        val result = ArrayList<RollingReturnPoint>()
+        var startIdx = 0
+        val minRequiredDays = (window.months * 25L).coerceAtLeast(15L)
+
+        for (endIdx in points.indices) {
+            val end = points[endIdx]
+            val targetStart = end.date.minusMonths(window.months)
+
+            // Advance startIdx to the last point <= targetStart
+            while (startIdx + 1 < endIdx && !points[startIdx + 1].date.isAfter(targetStart)) {
+                startIdx++
+            }
+            val start = points[startIdx]
+            if (start.date.isAfter(targetStart)) continue
+
+            val days = ChronoUnit.DAYS.between(start.date, end.date)
+            if (days < minRequiredDays) continue
+
+            // Guard against huge stale gaps (e.g. missing > 45 days beyond window target)
+            val gapFromTarget = ChronoUnit.DAYS.between(start.date, targetStart)
+            if (gapFromTarget > 65L) continue
+
+            val pct = if (window.annualized) {
+                calculateCagr(start.nav, end.nav, days)
+            } else {
+                calculateAbsoluteReturn(start.nav, end.nav)
+            } ?: continue
+
+            if (!pct.isNaN() && !pct.isInfinite()) {
+                result.add(RollingReturnPoint(startDate = start.date, endDate = end.date, returnPercent = pct))
+            }
+        }
+
+        if (result.size < 2) return null
+
+        val values = result.map { it.returnPercent }
+        val sortedValues = values.sorted()
+        val avg = values.average()
+        val median = if (sortedValues.size % 2 == 1) {
+            sortedValues[sortedValues.size / 2]
+        } else {
+            (sortedValues[sortedValues.size / 2 - 1] + sortedValues[sortedValues.size / 2]) / 2.0
+        }
+
+        val minPt = result.minBy { it.returnPercent }
+        val maxPt = result.maxBy { it.returnPercent }
+        val positiveCount = result.count { it.returnPercent > 0.0 }
+        val negativeCount = result.count { it.returnPercent < 0.0 }
+        val total = result.size.toDouble()
+
+        val bNeg = result.count { it.returnPercent < 0.0 }
+        val b0to8 = result.count { it.returnPercent >= 0.0 && it.returnPercent < 8.0 }
+        val b8to12 = result.count { it.returnPercent >= 8.0 && it.returnPercent < 12.0 }
+        val b12to15 = result.count { it.returnPercent >= 12.0 && it.returnPercent < 15.0 }
+        val b15to20 = result.count { it.returnPercent >= 15.0 && it.returnPercent < 20.0 }
+        val b20plus = result.count { it.returnPercent >= 20.0 }
+
+        val buckets = listOf(
+            ReturnBucket("< 0%", bNeg, (bNeg / total) * 100.0),
+            ReturnBucket("0–8%", b0to8, (b0to8 / total) * 100.0),
+            ReturnBucket("8–12%", b8to12, (b8to12 / total) * 100.0),
+            ReturnBucket("12–15%", b12to15, (b12to15 / total) * 100.0),
+            ReturnBucket("15–20%", b15to20, (b15to20 / total) * 100.0),
+            ReturnBucket("> 20%", b20plus, (b20plus / total) * 100.0)
+        )
+
+        return RollingReturnSummary(
+            window = window,
+            points = result,
+            average = avg,
+            median = median,
+            min = minPt.returnPercent,
+            minPoint = minPt,
+            max = maxPt.returnPercent,
+            maxPoint = maxPt,
+            positiveCount = positiveCount,
+            negativeCount = negativeCount,
+            positivePercent = (positiveCount / total) * 100.0,
+            buckets = buckets
+        )
+    }
+
     fun formatInr(amount: Double, decimals: Int = 0): String {
         val negative = amount < 0
         val absVal = abs(amount)

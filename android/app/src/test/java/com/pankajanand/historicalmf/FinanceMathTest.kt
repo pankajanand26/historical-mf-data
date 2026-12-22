@@ -133,4 +133,31 @@ class FinanceMathTest {
         assertEquals("₹12,34,567.89", FinanceMath.formatInr(1234567.89, 2))
         assertEquals("-₹1,00,000", FinanceMath.formatInr(-100000.0))
     }
+
+    @Test
+    fun rollingReturnsAcrossRanges() {
+        // 6 years of smooth 1% monthly compounding (~12.68% annual)
+        val start = LocalDate.of(2020, 1, 1)
+        val history = (0..72).map { m ->
+            NavPoint(start.plusMonths(m.toLong()), 100.0 * Math.pow(1.01, m.toDouble()))
+        }
+
+        val r1y = FinanceMath.calculateRollingReturns(history, com.pankajanand.historicalmf.domain.RollingWindow.ONE_YEAR)
+        assertNotNull(r1y)
+        assertEquals(61, r1y!!.points.size)
+        assertEquals(12.68, r1y.average, 0.25)
+        assertEquals(12.68, r1y.median, 0.25)
+        assertEquals(100.0, r1y.positivePercent, 1e-6)
+        assertEquals(100.0, r1y.buckets.sumOf { it.percent }, 1e-3)
+
+        val r3y = FinanceMath.calculateRollingReturns(history, com.pankajanand.historicalmf.domain.RollingWindow.THREE_YEARS)
+        assertNotNull(r3y)
+        assertEquals(37, r3y!!.points.size)
+        assertEquals(12.68, r3y.average, 0.25)
+
+        val r5y = FinanceMath.calculateRollingReturns(history, com.pankajanand.historicalmf.domain.RollingWindow.FIVE_YEARS)
+        assertNotNull(r5y)
+        assertEquals(13, r5y!!.points.size)
+        assertEquals(12.68, r5y.average, 0.25)
+    }
 }

@@ -554,3 +554,228 @@ fun AllocationBreakdownCard(
         }
     }
 }
+
+/**
+ * Interactive touch-scrubbable Rolling Returns chart with 0% baseline and average line.
+ */
+@Composable
+fun RollingReturnsChart(
+    summary: com.pankajanand.historicalmf.domain.RollingReturnSummary,
+    modifier: Modifier = Modifier,
+    onScrub: ((com.pankajanand.historicalmf.domain.RollingReturnPoint?) -> Unit)? = null
+) {
+    val points = summary.points
+    if (points.size < 2) return
+
+    val lineColor = MaterialTheme.colorScheme.primary
+    val positiveColor = gainColor()
+    val negativeColor = lossColor()
+    val gridColor = MaterialTheme.colorScheme.outlineVariant
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+    var selectedIndex by remember(points) { mutableStateOf<Int?>(null) }
+
+    val minVal = remember(points) { minOf(points.minOf { it.returnPercent }, 0.0) }
+    val maxVal = remember(points) { maxOf(points.maxOf { it.returnPercent }, 0.0) }
+    val span = (maxVal - minVal).let { if (it < 1e-6) 1.0 else it }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                "Max ${FinanceMath.formatPercent(summary.max)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = positiveColor
+            )
+            Text(
+                "Avg ${FinanceMath.formatPercent(summary.average)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = lineColor,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                "Min ${FinanceMath.formatPercent(summary.min)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = negativeColor
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(180.dp)
+                .pointerInput(points) {
+                    detectTapGestures(
+                        onPress = { offset ->
+                            val idx = ((offset.x / size.width) * (points.size - 1))
+                                .roundToInt()
+                                .coerceIn(0, points.lastIndex)
+                            selectedIndex = idx
+                            onScrub?.invoke(points[idx])
+                            tryAwaitRelease()
+                            selectedIndex = null
+                            onScrub?.invoke(null)
+                        }
+                    )
+                }
+                .pointerInput(points) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            selectedIndex = null
+                            onScrub?.invoke(null)
+                        },
+                        onDragCancel = {
+                            selectedIndex = null
+                            onScrub?.invoke(null)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val idx = ((change.position.x / size.width) * (points.size - 1))
+                                .roundToInt()
+                                .coerceIn(0, points.lastIndex)
+                            selectedIndex = idx
+                            onScrub?.invoke(points[idx])
+                        }
+                    )
+                }
+        ) {
+            val w = size.width
+            val h = size.height
+            val padTop = 8.dp.toPx()
+            val padBottom = 8.dp.toPx()
+            val chartH = h - padTop - padBottom
+            val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+
+            fun xFor(i: Int): Float = (i.toFloat() / points.lastIndex) * w
+            fun yFor(v: Double): Float = padTop + chartH - (((v - minVal) / span).toFloat() * chartH)
+
+            // 0% baseline
+            val zeroY = yFor(0.0)
+            drawLine(
+                color = labelColor.copy(alpha = 0.55f),
+                start = Offset(0f, zeroY),
+                end = Offset(w, zeroY),
+                strokeWidth = 1.2.dp.toPx()
+            )
+
+            // Average dashed line
+            val avgY = yFor(summary.average)
+            drawLine(
+                color = lineColor.copy(alpha = 0.7f),
+                start = Offset(0f, avgY),
+                end = Offset(w, avgY),
+                strokeWidth = 1.2.dp.toPx(),
+                pathEffect = dash
+            )
+
+            // Soft area relative to baseline
+            val linePath = Path()
+            val fillPath = Path()
+            points.forEachIndexed { idx, p ->
+                val x = xFor(idx)
+                val y = yFor(p.returnPercent)
+                if (idx == 0) {
+                    linePath.moveTo(x, y)
+                    fillPath.moveTo(x, zeroY)
+                    fillPath.lineTo(x, y)
+                } else {
+                    linePath.lineTo(x, y)
+                    fillPath.lineTo(x, y)
+                }
+            }
+            fillPath.lineTo(w, zeroY)
+            fillPath.close()
+
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(lineColor.copy(alpha = 0.22f), lineColor.copy(alpha = 0.02f)),
+                    startY = padTop,
+                    endY = h
+                )
+            )
+            drawPath(
+                path = linePath,
+                color = lineColor,
+                style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+
+            val activeIdx = selectedIndex
+            if (activeIdx != null && activeIdx in points.indices) {
+                val p = points[activeIdx]
+                val x = xFor(activeIdx)
+                val y = yFor(p.returnPercent)
+                val dotColor = if (p.returnPercent >= 0.0) positiveColor else negativeColor
+                drawLine(
+                    color = labelColor.copy(alpha = 0.55f),
+                    start = Offset(x, 0f),
+                    end = Offset(x, h),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = dash
+                )
+                drawCircle(color = Color.White, radius = 5.5.dp.toPx(), center = Offset(x, y))
+                drawCircle(color = dotColor, radius = 4.dp.toPx(), center = Offset(x, y))
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(points.first().endDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(points[points.size / 2].endDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(points.last().endDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+        }
+    }
+}
+
+@Composable
+fun ReturnDistributionBars(
+    buckets: List<com.pankajanand.historicalmf.domain.ReturnBucket>,
+    modifier: Modifier = Modifier
+) {
+    val maxPct = remember(buckets) { buckets.maxOfOrNull { it.percent }?.coerceAtLeast(1.0) ?: 1.0 }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        buckets.forEach { b ->
+            val barColor = if (b.label.startsWith("<")) lossColor() else MaterialTheme.colorScheme.primary
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    b.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(46.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    val frac = (b.percent / maxPct).toFloat().coerceIn(0f, 1f)
+                    if (frac > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(frac)
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(barColor)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    String.format("%.1f%% (%d)", b.percent, b.count),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.width(72.dp)
+                )
+            }
+        }
+    }
+}

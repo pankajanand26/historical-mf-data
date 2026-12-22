@@ -41,7 +41,17 @@ class MfRepository(private val context: Context) {
     private val _themeMode = MutableStateFlow(ThemeMode.LIGHT)
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
+    @Volatile
+    private var cachedCatalogForSearch: List<Scheme>? = null
+    @Volatile
+    private var cachedFilterKey: String = ""
+    @Volatile
+    private var cachedFuzzyResults: List<Scheme> = emptyList()
+
     private fun notifyChanged() {
+        cachedCatalogForSearch = null
+        cachedFilterKey = ""
+        cachedFuzzyResults = emptyList()
         _dataVersion.value = _dataVersion.value + 1L
     }
 
@@ -104,11 +114,44 @@ class MfRepository(private val context: Context) {
         seedCount + catCount
     }
 
-    suspend fun countSchemes(filter: SchemeFilter): Int =
-        withContext(Dispatchers.IO) { dbHelper.countSchemes(filter) }
+    private fun getOrComputeFuzzyMatches(filter: SchemeFilter): List<Scheme> {
+        val key = "${filter.query.trim().lowercase()}|${filter.plan}|${filter.optionType}|${filter.category}|${filter.amc}|${filter.sort.name}"
+        if (key == cachedFilterKey && cachedCatalogForSearch != null) {
+            return cachedFuzzyResults
+        }
+        val catalog = cachedCatalogForSearch ?: dbHelper.searchSchemes(SchemeFilter(), limit = 50_000, offset = 0).also {
+            cachedCatalogForSearch = it
+        }
+        val prefiltered = catalog.filter { s ->
+            (filter.plan == "All" || s.plan == filter.plan) &&
+                (filter.optionType == "All" || s.optionType == filter.optionType) &&
+                (filter.category == "All" || s.category == filter.category) &&
+                (filter.amc == "All" || s.amc == filter.amc)
+        }
+        val ranked = com.pankajanand.historicalmf.domain.FuzzySearch.filterAndRank(prefiltered, filter.query, filter.sort)
+        cachedFilterKey = key
+        cachedFuzzyResults = ranked
+        return ranked
+    }
+
+    suspend fun countSchemes(filter: SchemeFilter): Int = withContext(Dispatchers.IO) {
+        if (filter.query.isBlank()) {
+            dbHelper.countSchemes(filter)
+        } else {
+            getOrComputeFuzzyMatches(filter).size
+        }
+    }
 
     suspend fun searchSchemes(filter: SchemeFilter, limit: Int = 100, offset: Int = 0): List<Scheme> =
-        withContext(Dispatchers.IO) { dbHelper.searchSchemes(filter, limit, offset) }
+        withContext(Dispatchers.IO) {
+            if (filter.query.isBlank()) {
+                dbHelper.searchSchemes(filter, limit, offset)
+            } else {
+                val all = getOrComputeFuzzyMatches(filter)
+                if (offset >= all.size) emptyList()
+                else all.subList(offset, minOf(offset + limit, all.size))
+            }
+        }
 
     suspend fun getTopMovers(gainers: Boolean, limit: Int = 5): List<Scheme> =
         withContext(Dispatchers.IO) { dbHelper.getTopMovers(gainers, limit) }

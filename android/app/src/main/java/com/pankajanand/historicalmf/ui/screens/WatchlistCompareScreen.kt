@@ -308,6 +308,24 @@ fun WatchlistCompareScreen(
                             ComparePctRow("3Y CAGR", compareAnalytics.map { it.returns.threeYearsCagr }, labelW, colW)
                             ComparePctRow("5Y CAGR", compareAnalytics.map { it.returns.fiveYearsCagr }, labelW, colW)
                             ComparePctRow("MAX Return", compareAnalytics.map { it.returns.maxReturn }, labelW, colW)
+                            ComparePctRow(
+                                "1Y Roll Avg",
+                                compareAnalytics.map { FinanceMath.calculateRollingReturns(it.history, com.pankajanand.historicalmf.domain.RollingWindow.ONE_YEAR)?.average },
+                                labelW,
+                                colW
+                            )
+                            ComparePctRow(
+                                "3Y Roll Avg",
+                                compareAnalytics.map { FinanceMath.calculateRollingReturns(it.history, com.pankajanand.historicalmf.domain.RollingWindow.THREE_YEARS)?.average },
+                                labelW,
+                                colW
+                            )
+                            ComparePctRow(
+                                "5Y Roll Avg",
+                                compareAnalytics.map { FinanceMath.calculateRollingReturns(it.history, com.pankajanand.historicalmf.domain.RollingWindow.FIVE_YEARS)?.average },
+                                labelW,
+                                colW
+                            )
                             CompareRow("Volatility", compareAnalytics.map { it.risk.annualizedVolatility?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
                             CompareRow("Max Drawdown", compareAnalytics.map { it.risk.maxDrawdown?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
                             CompareRow("Plan", compareAnalytics.map { it.scheme.plan }, labelW, colW)

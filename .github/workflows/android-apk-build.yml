@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.1.0
+          TAG: android-v1.2.0
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.1.0" \
-              --notes "Redesigned Pure White & Slate/Cobalt UI with Home Overview Dashboard, all 8,242+ active AMFI mutual funds bundled offline, infinite-scroll pagination, and GitHub Release (\`funds.db.tar.gz\`) sync. Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
+              --title "MF Explorer Android v1.2.0" \
+              --notes "Adds typo-tolerant fuzzy search (ignores special characters, hyphens, ampersands, spacing, and word order) plus interactive Rolling Returns (\`1M\`, \`3M\`, \`6M\`, \`1Y\`, \`3Y\`, \`5Y\`) with distribution bars and Compare averages. Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
           fi
