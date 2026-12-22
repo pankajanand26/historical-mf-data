@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TrendingDown
@@ -73,6 +74,7 @@ fun HomeScreen(
     onGoWatchlist: () -> Unit,
     onGoCalculators: (Boolean) -> Unit,
     onGoPortfolio: () -> Unit,
+    onGoRankings: () -> Unit = {},
     onGoSync: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
@@ -337,6 +339,7 @@ fun HomeScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    QuickActionPill("Rankings", Icons.Default.Leaderboard, onGoRankings)
                     QuickActionPill("SIP Calc", Icons.Default.Calculate) { onGoCalculators(true) }
                     QuickActionPill("Lumpsum", Icons.Default.TrendingUp) { onGoCalculators(false) }
                     QuickActionPill("Compare", Icons.Default.CompareArrows, onGoWatchlist)

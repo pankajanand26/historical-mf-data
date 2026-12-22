@@ -28,18 +28,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.pankajanand.historicalmf.domain.AllocationSlice
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.NavPoint
@@ -49,12 +57,95 @@ import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
-import kotlin.math.roundToInt
+import kotlin.math.abs
 
 private val chartDateFmt = DateTimeFormatter.ofPattern("dd MMM yy")
 
+private fun findNearestEpochIndex(epochs: DoubleArray, targetEpoch: Double): Int {
+    if (epochs.isEmpty()) return 0
+    var bestIdx = 0
+    var bestDist = abs(epochs[0] - targetEpoch)
+    for (i in 1 until epochs.size) {
+        val d = abs(epochs[i] - targetEpoch)
+        if (d < bestDist) {
+            bestDist = d
+            bestIdx = i
+        }
+    }
+    return bestIdx
+}
+
+private fun DrawScope.drawDottedCrosshair(
+    x: Float,
+    y: Float,
+    color: Color
+) {
+    val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+    drawLine(
+        color = color.copy(alpha = 0.65f),
+        start = Offset(x, 0f),
+        end = Offset(x, size.height),
+        strokeWidth = 1.dp.toPx(),
+        pathEffect = dash
+    )
+    drawLine(
+        color = color.copy(alpha = 0.65f),
+        start = Offset(0f, y),
+        end = Offset(size.width, y),
+        strokeWidth = 1.dp.toPx(),
+        pathEffect = dash
+    )
+}
+
+private fun DrawScope.drawChartTooltip(
+    textMeasurer: TextMeasurer,
+    lines: List<Pair<String, Color>>,
+    anchorX: Float,
+    bgColor: Color,
+    borderColor: Color
+) {
+    if (lines.isEmpty()) return
+    val padH = 8.dp.toPx()
+    val padV = 5.dp.toPx()
+    val lineGap = 2.dp.toPx()
+
+    val measured = lines.map { (txt, clr) ->
+        textMeasurer.measure(
+            text = txt,
+            style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = clr)
+        )
+    }
+    val boxW = measured.maxOf { it.size.width } + padH * 2f
+    val boxH = measured.sumOf { it.size.height } + lineGap * (measured.size - 1) + padV * 2f
+
+    val offsetGap = 10.dp.toPx()
+    val rawLeft = if (anchorX > size.width * 0.5f) anchorX - boxW - offsetGap else anchorX + offsetGap
+    val left = rawLeft.coerceIn(4.dp.toPx(), (size.width - boxW - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+    val top = 6.dp.toPx()
+
+    drawRoundRect(
+        color = bgColor.copy(alpha = 0.96f),
+        topLeft = Offset(left, top),
+        size = Size(boxW, boxH),
+        cornerRadius = CornerRadius(7.dp.toPx(), 7.dp.toPx())
+    )
+    drawRoundRect(
+        color = borderColor,
+        topLeft = Offset(left, top),
+        size = Size(boxW, boxH),
+        cornerRadius = CornerRadius(7.dp.toPx(), 7.dp.toPx()),
+        style = Stroke(width = 1.dp.toPx())
+    )
+
+    var curY = top + padV
+    for (m in measured) {
+        drawText(textLayoutResult = m, topLeft = Offset(left + padH, curY))
+        curY += m.size.height + lineGap
+    }
+}
+
 /**
- * Interactive touch-scrubbable NAV history line + gradient area chart.
+ * Interactive touch-scrubbable NAV history line + gradient area chart with dotted crosshair & tooltip.
  */
 @Composable
 fun NavHistoryChart(
@@ -85,10 +176,21 @@ fun NavHistoryChart(
     val overlayColor = MaterialTheme.colorScheme.onSurfaceVariant
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val tooltipBg = MaterialTheme.colorScheme.surface
+    val tooltipBorder = MaterialTheme.colorScheme.outlineVariant
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val textMeasurer = rememberTextMeasurer()
 
     var selectedIndex by remember(points) { mutableStateOf<Int?>(null) }
 
     val validOverlay = remember(overlaySeries) { overlaySeries?.takeIf { it.size >= 2 } }
+    val epochs = remember(points) { DoubleArray(points.size) { points[it].date.toEpochDay().toDouble() } }
+    val overlayEpochs = remember(validOverlay) {
+        validOverlay?.let { ov -> DoubleArray(ov.size) { ov[it].date.toEpochDay().toDouble() } }
+    }
+    val minEpoch = epochs.first()
+    val epochSpan = (epochs.last() - minEpoch).coerceAtLeast(1.0)
+
     val minNav = remember(points, validOverlay) {
         val baseMin = points.minOf { it.nav }
         val ovMin = validOverlay?.minOf { it.nav } ?: baseMin
@@ -137,9 +239,8 @@ fun NavHistoryChart(
                 .pointerInput(points) {
                     detectTapGestures(
                         onPress = { offset ->
-                            val idx = ((offset.x / size.width) * (points.size - 1))
-                                .roundToInt()
-                                .coerceIn(0, points.lastIndex)
+                            val frac = (offset.x / size.width).coerceIn(0f, 1f)
+                            val idx = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
                             selectedIndex = idx
                             onScrub?.invoke(points[idx])
                             tryAwaitRelease()
@@ -160,9 +261,8 @@ fun NavHistoryChart(
                         },
                         onHorizontalDrag = { change, _ ->
                             change.consume()
-                            val idx = ((change.position.x / size.width) * (points.size - 1))
-                                .roundToInt()
-                                .coerceIn(0, points.lastIndex)
+                            val frac = (change.position.x / size.width).coerceIn(0f, 1f)
+                            val idx = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
                             selectedIndex = idx
                             onScrub?.invoke(points[idx])
                         }
@@ -187,18 +287,15 @@ fun NavHistoryChart(
                 )
             }
 
-            fun xFor(i: Int): Float = if (points.size == 1) 0f else (i.toFloat() / points.lastIndex) * w
+            fun xForEpoch(epoch: Double): Float = (((epoch - minEpoch) / epochSpan).toFloat().coerceIn(0f, 1f)) * w
             fun yFor(nav: Double): Float =
                 padTop + chartH - (((nav - minNav) / navRange).toFloat() * chartH)
 
             // Draw Category Average dashed overlay first (behind primary fund curve)
             if (validOverlay != null) {
-                val minEpoch = points.first().date.toEpochDay().toDouble()
-                val maxEpoch = points.last().date.toEpochDay().toDouble()
-                val eSpan = (maxEpoch - minEpoch).coerceAtLeast(1.0)
                 val ovPath = Path()
                 validOverlay.forEachIndexed { idx, op ->
-                    val x = (((op.date.toEpochDay().toDouble() - minEpoch) / eSpan).toFloat().coerceIn(0f, 1f)) * w
+                    val x = xForEpoch(op.date.toEpochDay().toDouble())
                     val y = yFor(op.nav)
                     if (idx == 0) ovPath.moveTo(x, y) else ovPath.lineTo(x, y)
                 }
@@ -212,7 +309,7 @@ fun NavHistoryChart(
             val linePath = Path()
             val fillPath = Path()
             points.forEachIndexed { idx, p ->
-                val x = xFor(idx)
+                val x = xForEpoch(epochs[idx])
                 val y = yFor(p.nav)
                 if (idx == 0) {
                     linePath.moveTo(x, y)
@@ -240,48 +337,51 @@ fun NavHistoryChart(
                 style = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
 
-            // Crosshair and active point marker
+            // Crosshair (vertical + horizontal dotted lines), active dot(s), and floating tooltip
             val activeIdx = selectedIndex
             if (activeIdx != null && activeIdx in points.indices) {
-                val x = xFor(activeIdx)
-                val y = yFor(points[activeIdx].nav)
-                drawLine(
-                    color = labelColor.copy(alpha = 0.6f),
-                    start = Offset(x, 0f),
-                    end = Offset(x, h),
-                    strokeWidth = 1.dp.toPx(),
-                    pathEffect = dashEffect
+                val pt = points[activeIdx]
+                val x = xForEpoch(epochs[activeIdx])
+                val y = yFor(pt.nav)
+                drawDottedCrosshair(x, y, labelColor)
+
+                val tipLines = mutableListOf(
+                    pt.date.format(chartDateFmt) to labelColor,
+                    "NAV ${FinanceMath.formatNav(pt.nav)}" to lineColor
                 )
+                val absPct = FinanceMath.calculateAbsoluteReturn(points.first().nav, pt.nav)
+                if (absPct != null) {
+                    tipLines.add("Period ${FinanceMath.formatPercent(absPct)}" to onSurface)
+                }
+                if (validOverlay != null && overlayEpochs != null) {
+                    val ovIdx = findNearestEpochIndex(overlayEpochs, epochs[activeIdx])
+                    val ovPt = validOverlay[ovIdx]
+                    val ovY = yFor(ovPt.nav)
+                    drawCircle(color = Color.White, radius = 4.5.dp.toPx(), center = Offset(x, ovY))
+                    drawCircle(color = overlayColor, radius = 3.2.dp.toPx(), center = Offset(x, ovY))
+                    tipLines.add("$overlayLabel ${FinanceMath.formatNav(ovPt.nav)}" to overlayColor)
+                }
+
                 drawCircle(color = Color.White, radius = 6.dp.toPx(), center = Offset(x, y))
                 drawCircle(color = lineColor, radius = 4.5.dp.toPx(), center = Offset(x, y))
+                drawChartTooltip(textMeasurer, tipLines, x, tooltipBg, tooltipBorder)
             } else {
                 // End dot
-                val lastX = xFor(points.lastIndex)
+                val lastX = xForEpoch(epochs.last())
                 val lastY = yFor(points.last().nav)
                 drawCircle(color = lineColor.copy(alpha = 0.22f), radius = 7.dp.toPx(), center = Offset(lastX, lastY))
                 drawCircle(color = lineColor, radius = 3.5.dp.toPx(), center = Offset(lastX, lastY))
             }
         }
         Spacer(Modifier.height(4.dp))
+        val midDate = LocalDate.ofEpochDay(((minEpoch + epochSpan * 0.5).toLong()))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                points.first().date.format(chartDateFmt),
-                style = MaterialTheme.typography.labelSmall,
-                color = labelColor
-            )
-            Text(
-                points[points.size / 2].date.format(chartDateFmt),
-                style = MaterialTheme.typography.labelSmall,
-                color = labelColor
-            )
-            Text(
-                points.last().date.format(chartDateFmt),
-                style = MaterialTheme.typography.labelSmall,
-                color = labelColor
-            )
+            Text(points.first().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(midDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(points.last().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
         }
     }
 }
@@ -319,8 +419,16 @@ fun NormalizedCompareChart(
     val maxVal = nonEmpty.maxOf { s -> s.second.maxOf { it.second } }
     val valSpan = (maxVal - minVal).let { if (it < 1e-6) 1.0 else it }
 
+    val epochsList = remember(nonEmpty) {
+        nonEmpty.map { (_, pts) -> DoubleArray(pts.size) { pts[it].first.toEpochDay().toDouble() } }
+    }
+    var scrubEpoch by remember(nonEmpty) { mutableStateOf<Double?>(null) }
+
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val tooltipBg = MaterialTheme.colorScheme.surface
+    val tooltipBorder = MaterialTheme.colorScheme.outlineVariant
+    val textMeasurer = rememberTextMeasurer()
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -333,7 +441,7 @@ fun NormalizedCompareChart(
                 color = labelColor
             )
             Text(
-                "Indexed to Base 100",
+                "Indexed to Base 100 · Touch to inspect",
                 style = MaterialTheme.typography.labelSmall,
                 color = labelColor
             )
@@ -348,6 +456,27 @@ fun NormalizedCompareChart(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(210.dp)
+                .pointerInput(nonEmpty) {
+                    detectTapGestures(
+                        onPress = { offset ->
+                            val frac = (offset.x / size.width).coerceIn(0f, 1f)
+                            scrubEpoch = minDate + frac * dateSpan
+                            tryAwaitRelease()
+                            scrubEpoch = null
+                        }
+                    )
+                }
+                .pointerInput(nonEmpty) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = { scrubEpoch = null },
+                        onDragCancel = { scrubEpoch = null },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val frac = (change.position.x / size.width).coerceIn(0f, 1f)
+                            scrubEpoch = minDate + frac * dateSpan
+                        }
+                    )
+                }
         ) {
             val w = size.width
             val h = size.height
@@ -378,12 +507,15 @@ fun NormalizedCompareChart(
                 )
             }
 
+            fun xForEpoch(ep: Double) = (((ep - minDate) / dateSpan).toFloat().coerceIn(0f, 1f)) * w
+            fun yFor(v: Double) = padTop + chartH - (((v - minVal) / valSpan).toFloat() * chartH)
+
             nonEmpty.forEachIndexed { idx, (_, pts) ->
                 val color = ChartSeriesColors[idx % ChartSeriesColors.size]
                 val path = Path()
                 pts.forEachIndexed { i, (d, v) ->
-                    val x = (((d.toEpochDay().toDouble() - minDate) / dateSpan).toFloat()) * w
-                    val y = padTop + chartH - (((v - minVal) / valSpan).toFloat() * chartH)
+                    val x = xForEpoch(d.toEpochDay().toDouble())
+                    val y = yFor(v)
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 drawPath(
@@ -391,6 +523,32 @@ fun NormalizedCompareChart(
                     color = color,
                     style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
+            }
+
+            val activeEp = scrubEpoch
+            if (activeEp != null) {
+                val primaryIdx = findNearestEpochIndex(epochsList.first(), activeEp)
+                val primaryEp = epochsList.first()[primaryIdx]
+                val primaryVal = nonEmpty.first().second[primaryIdx].second
+                val crossX = xForEpoch(primaryEp)
+                val crossY = yFor(primaryVal)
+                drawDottedCrosshair(crossX, crossY, labelColor)
+
+                val tipLines = mutableListOf<Pair<String, Color>>(
+                    LocalDate.ofEpochDay(primaryEp.toLong()).format(chartDateFmt) to labelColor
+                )
+                nonEmpty.forEachIndexed { idx, (name, pts) ->
+                    val color = ChartSeriesColors[idx % ChartSeriesColors.size]
+                    val pIdx = findNearestEpochIndex(epochsList[idx], primaryEp)
+                    val (d, v) = pts[pIdx]
+                    val px = xForEpoch(d.toEpochDay().toDouble())
+                    val py = yFor(v)
+                    drawCircle(color = Color.White, radius = 5.dp.toPx(), center = Offset(px, py))
+                    drawCircle(color = color, radius = 3.5.dp.toPx(), center = Offset(px, py))
+                    val shortName = name.take(14) + if (name.length > 14) "…" else ""
+                    tipLines.add("$shortName: ${String.format("%.1f (%+.1f%%)", v, v - 100.0)}" to color)
+                }
+                drawChartTooltip(textMeasurer, tipLines, crossX, tooltipBg, tooltipBorder)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -431,7 +589,7 @@ fun NormalizedCompareChart(
 }
 
 /**
- * Dual-line Invested vs Portfolio Value chart for SIP & Lumpsum calculators.
+ * Dual-line Invested vs Portfolio Value chart for SIP & Lumpsum calculators with dotted crosshair & tooltip.
  */
 @Composable
 fun InvestedVsValueChart(
@@ -444,8 +602,16 @@ fun InvestedVsValueChart(
     val investedColor = MaterialTheme.colorScheme.tertiary
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val tooltipBg = MaterialTheme.colorScheme.surface
+    val tooltipBorder = MaterialTheme.colorScheme.outlineVariant
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val textMeasurer = rememberTextMeasurer()
 
     val maxVal = remember(series) { series.maxOf { maxOf(it.invested, it.value) }.coerceAtLeast(1.0) }
+    val epochs = remember(series) { DoubleArray(series.size) { series[it].date.toEpochDay().toDouble() } }
+    val minEpoch = epochs.first()
+    val epochSpan = (epochs.last() - minEpoch).coerceAtLeast(1.0)
+    var selectedIndex by remember(series) { mutableStateOf<Int?>(null) }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -472,7 +638,28 @@ fun InvestedVsValueChart(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(180.dp)
+                .height(185.dp)
+                .pointerInput(series) {
+                    detectTapGestures(
+                        onPress = { offset ->
+                            val frac = (offset.x / size.width).coerceIn(0f, 1f)
+                            selectedIndex = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
+                            tryAwaitRelease()
+                            selectedIndex = null
+                        }
+                    )
+                }
+                .pointerInput(series) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = { selectedIndex = null },
+                        onDragCancel = { selectedIndex = null },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val frac = (change.position.x / size.width).coerceIn(0f, 1f)
+                            selectedIndex = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
+                        }
+                    )
+                }
         ) {
             val w = size.width
             val h = size.height
@@ -492,7 +679,7 @@ fun InvestedVsValueChart(
                 )
             }
 
-            fun xFor(i: Int) = (i.toFloat() / series.lastIndex) * w
+            fun xForEpoch(ep: Double) = (((ep - minEpoch) / epochSpan).toFloat().coerceIn(0f, 1f)) * w
             fun yFor(v: Double) = padTop + chartH - ((v / maxVal).toFloat() * chartH)
 
             val valuePath = Path()
@@ -500,7 +687,7 @@ fun InvestedVsValueChart(
             val invPath = Path()
 
             series.forEachIndexed { i, p ->
-                val x = xFor(i)
+                val x = xForEpoch(epochs[i])
                 val yV = yFor(p.value)
                 val yI = yFor(p.invested)
                 if (i == 0) {
@@ -535,6 +722,32 @@ fun InvestedVsValueChart(
                 color = investedColor,
                 style = Stroke(width = 2.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f))
             )
+
+            val activeIdx = selectedIndex
+            if (activeIdx != null && activeIdx in series.indices) {
+                val p = series[activeIdx]
+                val x = xForEpoch(epochs[activeIdx])
+                val yV = yFor(p.value)
+                val yI = yFor(p.invested)
+                drawDottedCrosshair(x, yV, labelColor)
+                drawCircle(color = Color.White, radius = 5.dp.toPx(), center = Offset(x, yI))
+                drawCircle(color = investedColor, radius = 3.5.dp.toPx(), center = Offset(x, yI))
+                drawCircle(color = Color.White, radius = 5.5.dp.toPx(), center = Offset(x, yV))
+                drawCircle(color = valueColor, radius = 4.dp.toPx(), center = Offset(x, yV))
+                val gain = p.value - p.invested
+                drawChartTooltip(
+                    textMeasurer = textMeasurer,
+                    lines = listOf(
+                        p.date.format(chartDateFmt) to labelColor,
+                        "Value ${FinanceMath.formatInr(p.value)}" to valueColor,
+                        "Invested ${FinanceMath.formatInr(p.invested)}" to investedColor,
+                        "Gain ${if (gain >= 0) "+" else ""}${FinanceMath.formatInr(gain)}" to onSurface
+                    ),
+                    anchorX = x,
+                    bgColor = tooltipBg,
+                    borderColor = tooltipBorder
+                )
+            }
         }
         Spacer(Modifier.height(4.dp))
         Row(
@@ -613,10 +826,16 @@ fun RollingReturnsChart(
     val lineColor = MaterialTheme.colorScheme.primary
     val positiveColor = gainColor()
     val negativeColor = lossColor()
-    val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val tooltipBg = MaterialTheme.colorScheme.surface
+    val tooltipBorder = MaterialTheme.colorScheme.outlineVariant
+    val textMeasurer = rememberTextMeasurer()
 
     var selectedIndex by remember(points) { mutableStateOf<Int?>(null) }
+
+    val epochs = remember(points) { DoubleArray(points.size) { points[it].endDate.toEpochDay().toDouble() } }
+    val minEpoch = epochs.first()
+    val epochSpan = (epochs.last() - minEpoch).coerceAtLeast(1.0)
 
     val minVal = remember(points) { minOf(points.minOf { it.returnPercent }, 0.0) }
     val maxVal = remember(points) { maxOf(points.maxOf { it.returnPercent }, 0.0) }
@@ -652,9 +871,8 @@ fun RollingReturnsChart(
                 .pointerInput(points) {
                     detectTapGestures(
                         onPress = { offset ->
-                            val idx = ((offset.x / size.width) * (points.size - 1))
-                                .roundToInt()
-                                .coerceIn(0, points.lastIndex)
+                            val frac = (offset.x / size.width).coerceIn(0f, 1f)
+                            val idx = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
                             selectedIndex = idx
                             onScrub?.invoke(points[idx])
                             tryAwaitRelease()
@@ -675,9 +893,8 @@ fun RollingReturnsChart(
                         },
                         onHorizontalDrag = { change, _ ->
                             change.consume()
-                            val idx = ((change.position.x / size.width) * (points.size - 1))
-                                .roundToInt()
-                                .coerceIn(0, points.lastIndex)
+                            val frac = (change.position.x / size.width).coerceIn(0f, 1f)
+                            val idx = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
                             selectedIndex = idx
                             onScrub?.invoke(points[idx])
                         }
@@ -691,7 +908,7 @@ fun RollingReturnsChart(
             val chartH = h - padTop - padBottom
             val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
 
-            fun xFor(i: Int): Float = (i.toFloat() / points.lastIndex) * w
+            fun xForEpoch(ep: Double): Float = (((ep - minEpoch) / epochSpan).toFloat().coerceIn(0f, 1f)) * w
             fun yFor(v: Double): Float = padTop + chartH - (((v - minVal) / span).toFloat() * chartH)
 
             // 0% baseline
@@ -717,7 +934,7 @@ fun RollingReturnsChart(
             val linePath = Path()
             val fillPath = Path()
             points.forEachIndexed { idx, p ->
-                val x = xFor(idx)
+                val x = xForEpoch(epochs[idx])
                 val y = yFor(p.returnPercent)
                 if (idx == 0) {
                     linePath.moveTo(x, y)
@@ -748,27 +965,32 @@ fun RollingReturnsChart(
             val activeIdx = selectedIndex
             if (activeIdx != null && activeIdx in points.indices) {
                 val p = points[activeIdx]
-                val x = xFor(activeIdx)
+                val x = xForEpoch(epochs[activeIdx])
                 val y = yFor(p.returnPercent)
                 val dotColor = if (p.returnPercent >= 0.0) positiveColor else negativeColor
-                drawLine(
-                    color = labelColor.copy(alpha = 0.55f),
-                    start = Offset(x, 0f),
-                    end = Offset(x, h),
-                    strokeWidth = 1.dp.toPx(),
-                    pathEffect = dash
-                )
+                drawDottedCrosshair(x, y, labelColor)
                 drawCircle(color = Color.White, radius = 5.5.dp.toPx(), center = Offset(x, y))
                 drawCircle(color = dotColor, radius = 4.dp.toPx(), center = Offset(x, y))
+                drawChartTooltip(
+                    textMeasurer = textMeasurer,
+                    lines = listOf(
+                        "${p.startDate.format(chartDateFmt)} → ${p.endDate.format(chartDateFmt)}" to labelColor,
+                        "${summary.window.label} Roll: ${FinanceMath.formatPercent(p.returnPercent)}" to dotColor
+                    ),
+                    anchorX = x,
+                    bgColor = tooltipBg,
+                    borderColor = tooltipBorder
+                )
             }
         }
         Spacer(Modifier.height(4.dp))
+        val midDate = LocalDate.ofEpochDay((minEpoch + epochSpan * 0.5).toLong())
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(points.first().endDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
-            Text(points[points.size / 2].endDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(midDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
             Text(points.last().endDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
         }
     }
@@ -836,8 +1058,15 @@ fun DrawdownChart(
     val ddColor = lossColor()
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val tooltipBg = MaterialTheme.colorScheme.surface
+    val tooltipBorder = MaterialTheme.colorScheme.outlineVariant
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val textMeasurer = rememberTextMeasurer()
 
     var selectedIndex by remember(points) { mutableStateOf<Int?>(null) }
+    val epochs = remember(points) { DoubleArray(points.size) { points[it].date.toEpochDay().toDouble() } }
+    val minEpoch = epochs.first()
+    val epochSpan = (epochs.last() - minEpoch).coerceAtLeast(1.0)
     val minDd = remember(points) { points.minOf { it.drawdownPercent }.coerceAtMost(-0.5) }
     val span = (-minDd).coerceAtLeast(0.5)
 
@@ -855,13 +1084,12 @@ fun DrawdownChart(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(155.dp)
+                .height(160.dp)
                 .pointerInput(points) {
                     detectTapGestures(
                         onPress = { offset ->
-                            val idx = ((offset.x / size.width) * (points.size - 1))
-                                .roundToInt()
-                                .coerceIn(0, points.lastIndex)
+                            val frac = (offset.x / size.width).coerceIn(0f, 1f)
+                            val idx = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
                             selectedIndex = idx
                             onScrub?.invoke(points[idx])
                             tryAwaitRelease()
@@ -882,9 +1110,8 @@ fun DrawdownChart(
                         },
                         onHorizontalDrag = { change, _ ->
                             change.consume()
-                            val idx = ((change.position.x / size.width) * (points.size - 1))
-                                .roundToInt()
-                                .coerceIn(0, points.lastIndex)
+                            val frac = (change.position.x / size.width).coerceIn(0f, 1f)
+                            val idx = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
                             selectedIndex = idx
                             onScrub?.invoke(points[idx])
                         }
@@ -898,7 +1125,7 @@ fun DrawdownChart(
             val chartH = h - padTop - padBottom
             val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
 
-            fun xFor(i: Int): Float = (i.toFloat() / points.lastIndex) * w
+            fun xForEpoch(ep: Double): Float = (((ep - minEpoch) / epochSpan).toFloat().coerceIn(0f, 1f)) * w
             fun yFor(dd: Double): Float = padTop + (((0.0 - dd) / span).toFloat().coerceIn(0f, 1f)) * chartH
 
             // 0% top peak line
@@ -909,7 +1136,7 @@ fun DrawdownChart(
             val linePath = Path()
             val fillPath = Path()
             points.forEachIndexed { idx, p ->
-                val x = xFor(idx)
+                val x = xForEpoch(epochs[idx])
                 val y = yFor(p.drawdownPercent)
                 if (idx == 0) {
                     linePath.moveTo(x, y)
@@ -939,24 +1166,38 @@ fun DrawdownChart(
 
             val activeIdx = selectedIndex
             if (activeIdx != null && activeIdx in points.indices) {
-                val x = xFor(activeIdx)
-                val y = yFor(points[activeIdx].drawdownPercent)
-                drawLine(color = labelColor.copy(alpha = 0.55f), start = Offset(x, 0f), end = Offset(x, h), strokeWidth = 1.dp.toPx(), pathEffect = dash)
-                drawCircle(color = Color.White, radius = 5.dp.toPx(), center = Offset(x, y))
-                drawCircle(color = ddColor, radius = 3.5.dp.toPx(), center = Offset(x, y))
+                val p = points[activeIdx]
+                val x = xForEpoch(epochs[activeIdx])
+                val y = yFor(p.drawdownPercent)
+                drawDottedCrosshair(x, y, labelColor)
+                drawCircle(color = Color.White, radius = 5.5.dp.toPx(), center = Offset(x, y))
+                drawCircle(color = ddColor, radius = 4.dp.toPx(), center = Offset(x, y))
+                drawChartTooltip(
+                    textMeasurer = textMeasurer,
+                    lines = listOf(
+                        p.date.format(chartDateFmt) to labelColor,
+                        "DD ${String.format("%.2f%%", p.drawdownPercent)}" to ddColor,
+                        "NAV ${FinanceMath.formatNav(p.nav)}" to onSurface,
+                        "Peak ${FinanceMath.formatNav(p.peakNav)}" to labelColor
+                    ),
+                    anchorX = x,
+                    bgColor = tooltipBg,
+                    borderColor = tooltipBorder
+                )
             }
         }
         Spacer(Modifier.height(4.dp))
+        val midDate = LocalDate.ofEpochDay((minEpoch + epochSpan * 0.5).toLong())
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(points.first().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
-            Text(points[points.size / 2].date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(midDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
             Text(points.last().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
         }
     }
 }
 
 /**
- * Multi-line Rolling Returns overlay chart comparing 2..4 mutual funds.
+ * Multi-line Rolling Returns overlay chart comparing 2..4 mutual funds with dotted crosshair & tooltip.
  */
 @Composable
 fun MultiRollingCompareChart(
@@ -981,16 +1222,50 @@ fun MultiRollingCompareChart(
     val maxVal = maxOf(seriesList.maxOf { it.second.max }, 0.0)
     val valSpan = (maxVal - minVal).coerceAtLeast(1.0)
 
+    val epochsList = remember(seriesList) {
+        seriesList.map { (_, summary) -> DoubleArray(summary.points.size) { summary.points[it].endDate.toEpochDay().toDouble() } }
+    }
+    var scrubEpoch by remember(seriesList) { mutableStateOf<Double?>(null) }
+
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val tooltipBg = MaterialTheme.colorScheme.surface
+    val tooltipBorder = MaterialTheme.colorScheme.outlineVariant
+    val textMeasurer = rememberTextMeasurer()
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Max ${FinanceMath.formatPercent(maxVal)}", style = MaterialTheme.typography.labelSmall, color = gainColor())
+            Text("Touch to inspect", style = MaterialTheme.typography.labelSmall, color = labelColor)
             Text("Min ${FinanceMath.formatPercent(minVal)}", style = MaterialTheme.typography.labelSmall, color = lossColor())
         }
         Spacer(Modifier.height(4.dp))
-        Canvas(modifier = Modifier.fillMaxWidth().height(195.dp)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(200.dp)
+                .pointerInput(seriesList) {
+                    detectTapGestures(
+                        onPress = { offset ->
+                            val frac = (offset.x / size.width).coerceIn(0f, 1f)
+                            scrubEpoch = minDate + frac * dateSpan
+                            tryAwaitRelease()
+                            scrubEpoch = null
+                        }
+                    )
+                }
+                .pointerInput(seriesList) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = { scrubEpoch = null },
+                        onDragCancel = { scrubEpoch = null },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val frac = (change.position.x / size.width).coerceIn(0f, 1f)
+                            scrubEpoch = minDate + frac * dateSpan
+                        }
+                    )
+                }
+        ) {
             val w = size.width
             val h = size.height
             val padTop = 8.dp.toPx()
@@ -998,6 +1273,7 @@ fun MultiRollingCompareChart(
             val chartH = h - padTop - padBottom
             val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
 
+            fun xForEpoch(ep: Double): Float = (((ep - minDate) / dateSpan).toFloat().coerceIn(0f, 1f)) * w
             fun yFor(v: Double): Float = padTop + chartH - (((v - minVal) / valSpan).toFloat() * chartH)
             for (frac in listOf(0f, 0.5f, 1f)) {
                 val y = padTop + chartH * frac
@@ -1010,11 +1286,37 @@ fun MultiRollingCompareChart(
                 val color = ChartSeriesColors[idx % ChartSeriesColors.size]
                 val path = Path()
                 summary.points.forEachIndexed { i, p ->
-                    val x = (((p.endDate.toEpochDay().toDouble() - minDate) / dateSpan).toFloat()) * w
+                    val x = xForEpoch(p.endDate.toEpochDay().toDouble())
                     val y = yFor(p.returnPercent)
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 drawPath(path = path, color = color, style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+
+            val activeEp = scrubEpoch
+            if (activeEp != null) {
+                val primaryIdx = findNearestEpochIndex(epochsList.first(), activeEp)
+                val primaryEp = epochsList.first()[primaryIdx]
+                val primaryVal = seriesList.first().second.points[primaryIdx].returnPercent
+                val crossX = xForEpoch(primaryEp)
+                val crossY = yFor(primaryVal)
+                drawDottedCrosshair(crossX, crossY, labelColor)
+
+                val tipLines = mutableListOf<Pair<String, Color>>(
+                    LocalDate.ofEpochDay(primaryEp.toLong()).format(chartDateFmt) to labelColor
+                )
+                seriesList.forEachIndexed { idx, (name, summary) ->
+                    val color = ChartSeriesColors[idx % ChartSeriesColors.size]
+                    val pIdx = findNearestEpochIndex(epochsList[idx], primaryEp)
+                    val pt = summary.points[pIdx]
+                    val px = xForEpoch(pt.endDate.toEpochDay().toDouble())
+                    val py = yFor(pt.returnPercent)
+                    drawCircle(color = Color.White, radius = 5.dp.toPx(), center = Offset(px, py))
+                    drawCircle(color = color, radius = 3.5.dp.toPx(), center = Offset(px, py))
+                    val shortName = name.take(14) + if (name.length > 14) "…" else ""
+                    tipLines.add("$shortName: ${FinanceMath.formatPercent(pt.returnPercent)}" to color)
+                }
+                drawChartTooltip(textMeasurer, tipLines, crossX, tooltipBg, tooltipBorder)
             }
         }
         Spacer(Modifier.height(8.dp))

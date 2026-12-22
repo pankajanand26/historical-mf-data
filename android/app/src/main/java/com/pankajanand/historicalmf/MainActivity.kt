@@ -45,6 +45,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.pankajanand.historicalmf.ui.screens.CalculatorsScreen
+import com.pankajanand.historicalmf.ui.screens.CategoryRankingsScreen
 import com.pankajanand.historicalmf.ui.screens.ExploreScreen
 import com.pankajanand.historicalmf.ui.screens.HomeScreen
 import com.pankajanand.historicalmf.ui.screens.PortfolioScreen
@@ -165,6 +166,7 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
                         navigateToTab(BottomTab.Tools.route)
                     },
                     onGoPortfolio = { navigateToTab(BottomTab.Portfolio.route) },
+                    onGoRankings = { navController.navigate("rankings") },
                     onGoSync = { navController.navigate("sync") },
                     onShowMessage = ::showMessage
                 )
@@ -173,6 +175,7 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
                 ExploreScreen(
                     repository = repository,
                     onOpenScheme = { code -> navController.navigate("scheme/$code") },
+                    onGoRankings = { navController.navigate("rankings") },
                     onGoToSync = { navController.navigate("sync") },
                     onShowMessage = ::showMessage
                 )
@@ -199,6 +202,14 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
                     onConsumePreselection = { portfolioSchemeCode = null },
                     onOpenScheme = { code -> navController.navigate("scheme/$code") },
                     onShowMessage = ::showMessage
+                )
+            }
+            composable("rankings") {
+                CategoryRankingsScreen(
+                    repository = repository,
+                    onBack = { navController.popBackStack() },
+                    onOpenScheme = { code -> navController.navigate("scheme/$code") },
+                    onGoToSync = { navController.navigate("sync") }
                 )
             }
             composable("sync") {

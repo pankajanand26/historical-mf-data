@@ -850,6 +850,46 @@ class MfDatabaseHelper(private val context: Context) :
         }
     }
 
+    fun getSchemesWithMinHistory(
+        minPoints: Int = 12,
+        planFilter: String = "Direct",
+        optionFilter: String = "Growth",
+        limit: Int = 600
+    ): List<Scheme> {
+        val db = readableDatabase
+        val whereClauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        if (planFilter != "All") {
+            whereClauses.add("s.plan = ?")
+            args.add(planFilter)
+        }
+        if (optionFilter != "All") {
+            whereClauses.add("s.option_type = ?")
+            args.add(optionFilter)
+        }
+        val whereSql = if (whereClauses.isNotEmpty()) "WHERE " + whereClauses.joinToString(" AND ") else ""
+        val sql = """
+            SELECT s.scheme_code, s.scheme_name, s.amc, s.category, s.plan, s.option_type,
+                   s.isin_payout, s.isin_reinvestment, s.latest_nav, s.latest_date, s.prev_nav,
+                   CASE WHEN w.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_watch,
+                   CASE WHEN c.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_comp
+            FROM scheme_data s
+            INNER JOIN (
+                SELECT scheme_code, COUNT(*) AS cnt FROM nav_data GROUP BY scheme_code HAVING cnt >= $minPoints
+            ) nc ON nc.scheme_code = s.scheme_code
+            LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
+            LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
+            $whereSql
+            ORDER BY nc.cnt DESC
+            LIMIT $limit
+        """.trimIndent()
+        return db.rawQuery(sql, args.toTypedArray()).use { cursor ->
+            val list = mutableListOf<Scheme>()
+            while (cursor.moveToNext()) list.add(readScheme(cursor))
+            list
+        }
+    }
+
     companion object {
         const val DB_NAME = "mf_explorer.db"
         const val DB_VERSION = 4

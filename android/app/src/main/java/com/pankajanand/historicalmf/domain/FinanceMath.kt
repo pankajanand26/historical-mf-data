@@ -75,7 +75,10 @@ object FinanceMath {
         rawPoints: List<NavPoint>,
         riskFreeRatePercent: Double = 6.5
     ): RiskMetrics {
-        val points = rawPoints.filter { it.nav > 0.0 }.sortedBy { it.date }
+        val points = rawPoints
+            .filter { it.nav > 0.0 }
+            .sortedBy { it.date }
+            .distinctBy { it.date }
         if (points.isEmpty()) return RiskMetrics()
 
         var high = Double.MIN_VALUE
@@ -106,17 +109,22 @@ object FinanceMath {
             }
         }
 
-        // Find recovery date (first date after trough where NAV >= ddPeakNav)
+        // Find recovery date (first date strictly after trough where NAV >= ddPeakNav)
         var recoveryDate: LocalDate? = null
+        var peakToTroughDays: Long? = null
+        var troughToRecoveryDays: Long? = null
         var recoveryDays: Long? = null
         val isRecovered: Boolean
         if (maxDrawdown < -0.01) {
-            val recPoint = points.firstOrNull { !it.date.isBefore(ddTroughDate) && it.date.isAfter(ddTroughDate) && it.nav >= ddPeakNav }
+            peakToTroughDays = ChronoUnit.DAYS.between(ddPeakDate, ddTroughDate)
+            val recPoint = points.firstOrNull { it.date.isAfter(ddTroughDate) && it.nav >= ddPeakNav }
             if (recPoint != null) {
                 recoveryDate = recPoint.date
+                troughToRecoveryDays = ChronoUnit.DAYS.between(ddTroughDate, recPoint.date)
                 recoveryDays = ChronoUnit.DAYS.between(ddPeakDate, recPoint.date)
                 isRecovered = true
             } else {
+                troughToRecoveryDays = ChronoUnit.DAYS.between(ddTroughDate, points.last().date)
                 recoveryDays = ChronoUnit.DAYS.between(ddPeakDate, points.last().date)
                 isRecovered = false
             }
@@ -193,6 +201,8 @@ object FinanceMath {
             maxDrawdownPeakDate = if (maxDrawdown < -0.01) ddPeakDate else null,
             maxDrawdownTroughDate = if (maxDrawdown < -0.01) ddTroughDate else null,
             maxDrawdownRecoveryDate = recoveryDate,
+            peakToTroughDays = peakToTroughDays,
+            troughToRecoveryDays = troughToRecoveryDays,
             recoveryDays = recoveryDays,
             isDrawdownRecovered = isRecovered
         )
@@ -384,10 +394,187 @@ object FinanceMath {
         )
     }
 
-    fun calculateDrawdownSeries(rawPoints: List<NavPoint>): List<DrawdownPoint> {
-        val points = rawPoints.filter { it.nav > 0.0 }.sortedBy { it.date }
+    /**
+     * Computes running 90-day Ulcer Index (per freefincal Oct 2025 article) aligned by YearMonth
+     * between fund and benchmark, returning the % of periods where fund UI < benchmark UI.
+     */
+    fun calculateFreefincalUlcerScore(
+        fundHistory: List<NavPoint>,
+        benchmarkHistory: List<NavPoint>,
+        periodMonths: Long? = null,
+        lookbackDays: Long = 90L
+    ): FreefincalUlcerScoreResult? {
+        fun rolling90dByMonth(raw: List<NavPoint>): Map<java.time.YearMonth, Double> {
+            val pts = raw.filter { it.nav > 0.0 }.sortedBy { it.date }.distinctBy { it.date }
+            if (pts.size < 3) return emptyMap()
+            val out = LinkedHashMap<java.time.YearMonth, Double>()
+            var left = 0
+            for (right in pts.indices) {
+                val endDate = pts[right].date
+                val cutoff = endDate.minusDays(lookbackDays)
+                while (left < right && pts[left].date.isBefore(cutoff)) left++
+                if (right - left < 1) continue
+                var peak = pts[left].nav
+                var sumSq = 0.0
+                var count = 0
+                for (i in left..right) {
+                    val nav = pts[i].nav
+                    if (nav > peak) peak = nav
+                    val dd = ((nav - peak) / peak) * 100.0
+                    sumSq += dd * dd
+                    count++
+                }
+                if (count >= 2) {
+                    out[java.time.YearMonth.from(endDate)] = sqrt(sumSq / count.toDouble())
+                }
+            }
+            return out
+        }
+
+        val fMap = rolling90dByMonth(fundHistory)
+        val bMap = rolling90dByMonth(benchmarkHistory)
+        val common = fMap.keys.intersect(bMap.keys).sorted()
+        if (common.size < 3) return null
+
+        val filtered = if (periodMonths != null) {
+            val cutoff = common.last().minusMonths(periodMonths)
+            val sub = common.filter { !it.isBefore(cutoff) }
+            if (sub.size >= 3) sub else common
+        } else common
+
+        var beatCount = 0
+        var comparableCount = 0
+        var fSum = 0.0
+        var bSum = 0.0
+        for (ym in filtered) {
+            val fUi = fMap[ym]!!
+            val bUi = bMap[ym]!!
+            fSum += fUi
+            bSum += bUi
+            // Skip zero-drawdown ties where neither fund nor benchmark experienced any stress
+            if (fUi < 1e-6 && bUi < 1e-6) continue
+            comparableCount++
+            if (fUi < bUi) beatCount++
+        }
+        val n = filtered.size.toDouble()
+        val scorePct = if (comparableCount > 0) (beatCount / comparableCount.toDouble()) * 100.0 else 0.0
+        return FreefincalUlcerScoreResult(
+            totalPeriods = if (comparableCount > 0) comparableCount else filtered.size,
+            ulcerScorePct = scorePct,
+            fundAvgUlcer90d = fSum / n,
+            benchAvgUlcer90d = bSum / n
+        )
+    }
+
+    /**
+     * Normalizes raw AMFI category strings so singular/plural variants merge cleanly
+     * (e.g., "Equity Scheme - Large Cap Fund" & "Equity Schemes - Large Cap Fund" -> "Large Cap Fund").
+     */
+    fun normalizeCategoryName(rawCategory: String): String {
+        val stripped = rawCategory
+            .replace("Open Ended Schemes", "", ignoreCase = true)
+            .replace("Close Ended Schemes", "Close Ended", ignoreCase = true)
+            .replace("Interval Fund Schemes", "Interval", ignoreCase = true)
+            .replace("(", "")
+            .replace(")", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (stripped.isBlank()) return "Other"
+
+        val afterDash = stripped
+            .replace(Regex("^(Equity|Debt|Hybrid|Other|Income/Debt Oriented|Solution Oriented)\\s+Schemes?\\s*-\\s*", RegexOption.IGNORE_CASE), "")
+            .trim()
+
+        val lower = afterDash.lowercase(java.util.Locale.ENGLISH)
+        return when {
+            lower.contains("elss") -> "ELSS"
+            lower.contains("flexi cap") -> "Flexi Cap Fund"
+            lower.contains("multi cap") -> "Multi Cap Fund"
+            lower.contains("large & mid") || lower.contains("large and mid") -> "Large & Mid Cap Fund"
+            lower.contains("large cap") -> "Large Cap Fund"
+            lower.contains("mid cap") -> "Mid Cap Fund"
+            lower.contains("small cap") -> "Small Cap Fund"
+            lower.contains("balanced advantage") || lower.contains("dynamic asset allocation") -> "Balanced Advantage"
+            lower.contains("aggressive hybrid") -> "Aggressive Hybrid"
+            lower.contains("conservative hybrid") -> "Conservative Hybrid"
+            lower.contains("banking and psu") || lower.contains("banking & psu") -> "Banking & PSU Debt"
+            lower.contains("corporate bond") -> "Corporate Bond Fund"
+            lower.contains("liquid") -> "Liquid Fund"
+            lower.contains("index fund") -> "Index Funds"
+            afterDash.isNotBlank() -> afterDash
+            else -> stripped
+        }
+    }
+
+    /**
+     * Smart default benchmark scheme code (AMFI index-fund proxy, user-overridable in UI).
+     * Mid/Small Cap default to Nifty Midcap 150 Index (147622); Debt/Liquid to SBI Liquid (119800);
+     * Large/Large & Mid/Flexi/ELSS/Hybrid default to UTI Nifty 50 Index (120716 Direct / 100822 Regular).
+     */
+    fun defaultBenchmarkCodeForCategory(normalizedCategory: String, plan: String): Int {
+        val lower = normalizedCategory.lowercase(java.util.Locale.ENGLISH)
+        return when {
+            lower.contains("liquid") || lower.contains("corporate bond") || lower.contains("banking") || lower.contains("debt") || lower.contains("gilt") -> 119800
+            lower.contains("large & mid") || lower.contains("large and mid") -> if (plan.contains("Regular", ignoreCase = true)) 100822 else 120716
+            lower.contains("mid cap") || lower.contains("small cap") -> 147622
+            plan.contains("Regular", ignoreCase = true) -> 100822
+            else -> 120716
+        }
+    }
+
+    fun sortFreefincalRankings(
+        items: List<FreefincalCategoryRankItem>,
+        sortBy: FreefincalSortOption
+    ): List<FreefincalCategoryRankItem> {
+        return when (sortBy) {
+            FreefincalSortOption.RETURN_CONSISTENCY ->
+                items.sortedWith(
+                    compareByDescending<FreefincalCategoryRankItem> { it.consistency?.returnOutperformanceConsistencyPct ?: -1.0 }
+                        .thenByDescending { it.consistency?.downsideProtectionConsistencyPct ?: -1.0 }
+                )
+            FreefincalSortOption.DOWNSIDE_PROTECTION ->
+                items.sortedWith(
+                    compareByDescending<FreefincalCategoryRankItem> { it.consistency?.downsideProtectionConsistencyPct ?: -1.0 }
+                        .thenByDescending { it.consistency?.returnOutperformanceConsistencyPct ?: -1.0 }
+                )
+            FreefincalSortOption.ULCER_SCORE ->
+                items.sortedWith(
+                    compareByDescending<FreefincalCategoryRankItem> { it.ulcerScore?.ulcerScorePct ?: -1.0 }
+                        .thenByDescending { it.consistency?.returnOutperformanceConsistencyPct ?: -1.0 }
+                )
+            FreefincalSortOption.CAPTURE_RATIO ->
+                items.sortedWith(
+                    compareByDescending<FreefincalCategoryRankItem> {
+                        val c = it.capture
+                        when {
+                            c?.downsideCaptureRatioPct != null && c.downsideCaptureRatioPct < 0.0 -> 1_000.0 + (c.upsideCaptureRatioPct ?: 0.0)
+                            else -> c?.captureRatio ?: -999.0
+                        }
+                    }
+                )
+            FreefincalSortOption.UPSIDE_CONSISTENCY ->
+                items.sortedWith(
+                    compareByDescending<FreefincalCategoryRankItem> { it.consistency?.upsidePerformanceConsistencyPct ?: -1.0 }
+                        .thenByDescending { it.consistency?.returnOutperformanceConsistencyPct ?: -1.0 }
+                )
+            FreefincalSortOption.LOWEST_ULCER ->
+                items.sortedWith(
+                    compareBy<FreefincalCategoryRankItem> { it.ulcerIndex ?: Double.MAX_VALUE }
+                        .thenByDescending { it.consistency?.returnOutperformanceConsistencyPct ?: -1.0 }
+                )
+        }
+    }
+
+    fun calculateDrawdownSeries(
+        rawPoints: List<NavPoint>,
+        baselinePeak: Double? = null
+    ): List<DrawdownPoint> {
+        val points = rawPoints
+            .filter { it.nav > 0.0 }
+            .sortedBy { it.date }
+            .distinctBy { it.date }
         if (points.isEmpty()) return emptyList()
-        var peak = points.first().nav
+        var peak = maxOf(baselinePeak ?: 0.0, points.first().nav)
         return points.map { p ->
             if (p.nav > peak) peak = p.nav
             val dd = if (peak > 0.0) ((p.nav - peak) / peak) * 100.0 else 0.0

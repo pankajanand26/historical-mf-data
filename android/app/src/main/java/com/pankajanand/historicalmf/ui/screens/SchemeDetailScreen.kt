@@ -60,6 +60,7 @@ import com.pankajanand.historicalmf.domain.DrawdownPoint
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.FreefincalCaptureResult
 import com.pankajanand.historicalmf.domain.FreefincalConsistencyResult
+import com.pankajanand.historicalmf.domain.FreefincalUlcerScoreResult
 import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.RollingReturnPoint
 import com.pankajanand.historicalmf.domain.RollingWindow
@@ -105,6 +106,7 @@ fun SchemeDetailScreen(
 
     var selectedRange by remember { mutableStateOf(TimeRange.ONE_YEAR) }
     var drawdownRange by remember { mutableStateOf(TimeRange.MAX) }
+    var ddFromAth by remember { mutableStateOf(false) }
     var captureRange by remember { mutableStateOf(TimeRange.MAX) }
     var consistencyWindow by remember { mutableStateOf(RollingWindow.THREE_YEARS) }
     var showCategoryOverlay by remember { mutableStateOf(true) }
@@ -161,8 +163,11 @@ fun SchemeDetailScreen(
     val ddPoints = remember(fullHistory, drawdownRange) {
         FinanceMath.filterByRange(fullHistory, drawdownRange)
     }
-    val drawdownSeries = remember(ddPoints) {
-        FinanceMath.calculateDrawdownSeries(ddPoints)
+    val drawdownSeries = remember(fullHistory, ddPoints, ddFromAth) {
+        val basePeak = if (ddFromAth && ddPoints.isNotEmpty()) {
+            fullHistory.filter { it.date.isBefore(ddPoints.first().date) && it.nav > 0.0 }.maxOfOrNull { it.nav }
+        } else null
+        FinanceMath.calculateDrawdownSeries(ddPoints, baselinePeak = basePeak)
     }
     val ddRiskMetrics = remember(ddPoints, riskFreeRate) {
         FinanceMath.calculateRiskMetrics(ddPoints, riskFreeRate)
@@ -181,6 +186,11 @@ fun SchemeDetailScreen(
                 periodLabel = captureRange.label,
                 periodMonths = captureRange.months
             )
+        } else null
+    }
+    val ulcerScoreResult = remember(fullHistory, benchmarkHistory, captureRange) {
+        if (fullHistory.size >= 3 && benchmarkHistory.size >= 3) {
+            FinanceMath.calculateFreefincalUlcerScore(fullHistory, benchmarkHistory, periodMonths = captureRange.months)
         } else null
     }
     val consistencyResult = remember(fullHistory, benchmarkHistory, consistencyWindow) {
@@ -570,22 +580,42 @@ fun SchemeDetailScreen(
                                 }
                             }
                         }
+                        if (drawdownRange != TimeRange.MAX) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = !ddFromAth,
+                                    onClick = { ddFromAth = false },
+                                    label = { Text("Peak in ${drawdownRange.label}", style = MaterialTheme.typography.labelSmall) }
+                                )
+                                FilterChip(
+                                    selected = ddFromAth,
+                                    onClick = { ddFromAth = true },
+                                    label = { Text("From All-Time High", style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
                         if (drawdownSeries.size >= 2) {
                             DrawdownChart(points = drawdownSeries, onScrub = { scrubbedDd = it })
                         }
+                        val shownMaxDd = if (ddFromAth && drawdownSeries.isNotEmpty()) {
+                            drawdownSeries.minOf { it.drawdownPercent }
+                        } else ddRiskMetrics.maxDrawdown
+                        val shownUlcer = if (ddFromAth && drawdownSeries.size >= 2) {
+                            kotlin.math.sqrt(drawdownSeries.sumOf { it.drawdownPercent * it.drawdownPercent } / drawdownSeries.size.toDouble())
+                        } else ddRiskMetrics.ulcerIndex
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             InfoTile(
                                 "Max DD",
-                                ddRiskMetrics.maxDrawdown?.let { String.format("%.2f%%", it) } ?: "—",
+                                shownMaxDd?.let { String.format("%.2f%%", it) } ?: "—",
                                 Modifier.weight(1f)
                             )
                             InfoTile(
                                 "Ulcer Index",
-                                ddRiskMetrics.ulcerIndex?.let { String.format("%.2f", it) } ?: "—",
+                                shownUlcer?.let { String.format("%.2f", it) } ?: "—",
                                 Modifier.weight(1f)
                             )
                             InfoTile(
-                                "Recovery",
+                                "Total Underwater",
                                 when {
                                     ddRiskMetrics.maxDrawdown == null || ddRiskMetrics.maxDrawdown!! >= -0.01 -> "None"
                                     ddRiskMetrics.recoveryDays == null -> "—"
@@ -600,9 +630,16 @@ fun SchemeDetailScreen(
                                 Text("Peak: ${ddRiskMetrics.maxDrawdownPeakDate}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text("Trough: ${ddRiskMetrics.maxDrawdownTroughDate}", style = MaterialTheme.typography.labelSmall, color = lossColor())
                                 Text(
-                                    ddRiskMetrics.maxDrawdownRecoveryDate?.let { "Recovered: $it" } ?: "Not recovered",
+                                    ddRiskMetrics.maxDrawdownRecoveryDate?.let { "Rec: $it" } ?: "Not recovered",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (ddRiskMetrics.isDrawdownRecovered) gainColor() else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (ddRiskMetrics.peakToTroughDays != null || ddRiskMetrics.troughToRecoveryDays != null) {
+                                Text(
+                                    "Fall: ${ddRiskMetrics.peakToTroughDays?.let { formatDuration(it) } ?: "—"} · Recovery from trough: ${ddRiskMetrics.troughToRecoveryDays?.let { formatDuration(it) } ?: "—"}${if (!ddRiskMetrics.isDrawdownRecovered) " (ongoing)" else ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -618,6 +655,7 @@ fun SchemeDetailScreen(
                 consistencyWindow = consistencyWindow,
                 onSelectConsistencyWindow = { consistencyWindow = it },
                 captureResult = captureResult,
+                ulcerScoreResult = ulcerScoreResult,
                 consistencyResult = consistencyResult,
                 onPickBenchmark = { showBenchmarkPicker = true }
             )
@@ -1004,6 +1042,7 @@ private fun FreefincalCaptureCard(
     consistencyWindow: RollingWindow,
     onSelectConsistencyWindow: (RollingWindow) -> Unit,
     captureResult: FreefincalCaptureResult?,
+    ulcerScoreResult: FreefincalUlcerScoreResult?,
     consistencyResult: FreefincalConsistencyResult?,
     onPickBenchmark: () -> Unit
 ) {
@@ -1142,6 +1181,24 @@ private fun FreefincalCaptureCard(
                             Text("Ulcer Index", Modifier.weight(1.4f), style = MaterialTheme.typography.bodySmall)
                             Text(captureResult.fundUlcerIndex?.let { String.format("%.2f", it) } ?: "—", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                             Text(captureResult.benchUlcerIndex?.let { String.format("%.2f", it) } ?: "—", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        }
+                        ulcerScoreResult?.let { us ->
+                            Row(Modifier.fillMaxWidth()) {
+                                Text("90d Ulcer Score", Modifier.weight(1.4f), style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    String.format("%.1f%%", us.ulcerScorePct),
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (us.ulcerScorePct >= 60.0) gainColor() else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    String.format("%.2f vs %.2f", us.fundAvgUlcer90d, us.benchAvgUlcer90d),
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }

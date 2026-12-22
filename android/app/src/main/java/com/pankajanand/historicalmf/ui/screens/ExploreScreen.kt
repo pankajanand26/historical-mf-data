@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -75,6 +76,7 @@ private const val PAGE_SIZE = 100
 fun ExploreScreen(
     repository: MfRepository,
     onOpenScheme: (Int) -> Unit,
+    onGoRankings: () -> Unit = {},
     onGoToSync: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
@@ -156,6 +158,13 @@ fun ExploreScreen(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onGoRankings) {
+                                Icon(
+                                    Icons.Default.Leaderboard,
+                                    contentDescription = "Category Rankings",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             IconButton(onClick = onGoToSync) {
                                 Icon(
                                     Icons.Default.CloudSync,

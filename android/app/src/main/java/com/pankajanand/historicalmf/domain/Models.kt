@@ -106,6 +106,8 @@ data class RiskMetrics(
     val maxDrawdownPeakDate: LocalDate? = null,
     val maxDrawdownTroughDate: LocalDate? = null,
     val maxDrawdownRecoveryDate: LocalDate? = null,
+    val peakToTroughDays: Long? = null,
+    val troughToRecoveryDays: Long? = null,
     val recoveryDays: Long? = null,
     val isDrawdownRecovered: Boolean = true
 )
@@ -141,6 +143,17 @@ data class FreefincalCaptureResult(
 )
 
 /**
+ * Freefincal rolling 90-day Ulcer Score (Oct 2025 screener metric):
+ * % of aligned rolling 90-day dates where fund Ulcer Index < benchmark Ulcer Index.
+ */
+data class FreefincalUlcerScoreResult(
+    val totalPeriods: Int,
+    val ulcerScorePct: Double,
+    val fundAvgUlcer90d: Double,
+    val benchAvgUlcer90d: Double
+)
+
+/**
  * Freefincal rolling consistency metrics over overlapping windows of length [window].
  */
 data class FreefincalConsistencyResult(
@@ -151,6 +164,30 @@ data class FreefincalConsistencyResult(
     val upsidePerformanceConsistencyPct: Double?,
     val downsideWindows: Int,
     val downsideProtectionConsistencyPct: Double?
+)
+
+enum class FreefincalSortOption(val label: String) {
+    RETURN_CONSISTENCY("Return Cons %"),
+    DOWNSIDE_PROTECTION("Downside Prot %"),
+    ULCER_SCORE("Ulcer Score %"),
+    CAPTURE_RATIO("Capture Ratio"),
+    UPSIDE_CONSISTENCY("Upside Perf %"),
+    LOWEST_ULCER("Lowest Stress")
+}
+
+data class FreefincalCategoryRankItem(
+    val scheme: Scheme,
+    val normalizedCategory: String,
+    val benchmarkCode: Int,
+    val benchmarkName: String,
+    val dataPoints: Int,
+    val startDate: LocalDate,
+    val endDate: LocalDate,
+    val consistency: FreefincalConsistencyResult?,
+    val capture: FreefincalCaptureResult?,
+    val ulcerScore: FreefincalUlcerScoreResult?,
+    val ulcerIndex: Double?,
+    val maxDrawdown: Double?
 )
 
 data class DrawdownPoint(

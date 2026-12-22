@@ -293,6 +293,95 @@ class MfRepository(private val context: Context) {
         ranking to peerHistories
     }
 
+    /**
+     * Computes freefincal screener metrics & rankings for every normalized category that has
+     * sufficient historical NAVs in SQLite. Benchmarks default to AMFI index-fund proxies per
+     * category and can be overridden per category via [benchmarkOverrides].
+     */
+    suspend fun computeFreefincalCategoryRankings(
+        window: com.pankajanand.historicalmf.domain.RollingWindow = com.pankajanand.historicalmf.domain.RollingWindow.THREE_YEARS,
+        planFilter: String = "Direct",
+        optionFilter: String = "Growth",
+        benchmarkOverrides: Map<String, Int> = emptyMap(),
+        maxSchemesPerCategory: Int = 35
+    ): Map<String, List<com.pankajanand.historicalmf.domain.FreefincalCategoryRankItem>> = withContext(Dispatchers.IO) {
+        val schemes = dbHelper.getSchemesWithMinHistory(
+            minPoints = 12,
+            planFilter = planFilter,
+            optionFilter = optionFilter,
+            limit = 600
+        )
+        if (schemes.isEmpty()) return@withContext emptyMap()
+
+        val histCache = HashMap<Int, List<NavPoint>>()
+        val schemeCache = HashMap<Int, Scheme>()
+        for (s in schemes) schemeCache[s.schemeCode] = s
+
+        fun loadScheme(code: Int): Scheme? {
+            schemeCache[code]?.let { return it }
+            return dbHelper.getSchemeByCode(code)?.also { schemeCache[code] = it }
+        }
+
+        fun loadHist(code: Int): List<NavPoint> {
+            histCache[code]?.let { return it }
+            return dbHelper.getNavHistory(code).also { histCache[code] = it }
+        }
+
+        val grouped = schemes.groupBy { FinanceMath.normalizeCategoryName(it.category) }
+        val output = LinkedHashMap<String, List<com.pankajanand.historicalmf.domain.FreefincalCategoryRankItem>>()
+
+        for ((normCat, catSchemes) in grouped.entries.sortedBy { it.key }) {
+            val defaultBenchCode = benchmarkOverrides[normCat]
+                ?: FinanceMath.defaultBenchmarkCodeForCategory(normCat, planFilter)
+            val benchScheme = loadScheme(defaultBenchCode)?.takeIf { loadHist(it.schemeCode).size >= 12 }
+                ?: loadScheme(120716)?.takeIf { loadHist(it.schemeCode).size >= 12 }
+                ?: loadScheme(100822)?.takeIf { loadHist(it.schemeCode).size >= 12 }
+                ?: catSchemes.firstOrNull { loadHist(it.schemeCode).size >= 12 }
+                ?: continue
+            val benchHist = loadHist(benchScheme.schemeCode)
+            if (benchHist.size < 12) continue
+
+            val items = ArrayList<com.pankajanand.historicalmf.domain.FreefincalCategoryRankItem>()
+            for (s in catSchemes.take(maxSchemesPerCategory)) {
+                val hist = loadHist(s.schemeCode)
+                if (hist.size < 12) continue
+                val cons = FinanceMath.calculateFreefincalRollingConsistency(hist, benchHist, window)
+                val cap = FinanceMath.calculateFreefincalCapture(
+                    fundCode = s.schemeCode,
+                    fundName = s.schemeName,
+                    fundHistory = hist,
+                    benchmarkCode = benchScheme.schemeCode,
+                    benchmarkName = benchScheme.schemeName,
+                    benchmarkHistory = benchHist,
+                    periodLabel = "MAX",
+                    periodMonths = null
+                )
+                val ulcerScore = FinanceMath.calculateFreefincalUlcerScore(hist, benchHist, periodMonths = null)
+                val risk = FinanceMath.calculateRiskMetrics(hist)
+                items.add(
+                    com.pankajanand.historicalmf.domain.FreefincalCategoryRankItem(
+                        scheme = s,
+                        normalizedCategory = normCat,
+                        benchmarkCode = benchScheme.schemeCode,
+                        benchmarkName = benchScheme.schemeName,
+                        dataPoints = hist.size,
+                        startDate = hist.first().date,
+                        endDate = hist.last().date,
+                        consistency = cons,
+                        capture = cap,
+                        ulcerScore = ulcerScore,
+                        ulcerIndex = risk.ulcerIndex,
+                        maxDrawdown = risk.maxDrawdown
+                    )
+                )
+            }
+            if (items.isNotEmpty()) {
+                output[normCat] = items
+            }
+        }
+        output
+    }
+
     suspend fun getNavOnOrAfterDate(schemeCode: Int, date: LocalDate): Pair<LocalDate, Double>? =
         withContext(Dispatchers.IO) { dbHelper.getNavOnOrAfterDate(schemeCode, date) }
 

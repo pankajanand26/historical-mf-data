@@ -282,4 +282,53 @@ class FinanceMathTest {
         assertTrue(cons!!.totalWindows >= 5)
         assertEquals(100.0, cons.returnOutperformanceConsistencyPct, 1e-4)
     }
+
+    @Test
+    fun drawdownAuditAndAthBaselineAndUlcerScoreAndCategoryNormalization() {
+        // Duplicate dates should be deduplicated cleanly
+        val raw = listOf(
+            NavPoint(LocalDate.of(2023, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2023, 3, 1), 150.0),
+            NavPoint(LocalDate.of(2023, 3, 1), 150.0), // dup
+            NavPoint(LocalDate.of(2023, 6, 1), 90.0),  // -40% from 150
+            NavPoint(LocalDate.of(2023, 9, 1), 120.0),
+            NavPoint(LocalDate.of(2023, 12, 1), 160.0) // recovered past 150
+        )
+        val risk = FinanceMath.calculateRiskMetrics(raw)
+        assertEquals(-40.0, risk.maxDrawdown!!, 1e-6)
+        assertEquals(92L, risk.peakToTroughDays)
+        assertEquals(183L, risk.troughToRecoveryDays)
+        assertEquals(275L, risk.recoveryDays)
+        assertTrue(risk.isDrawdownRecovered)
+
+        // Sub-window drawdown WITH ATH baselinePeak=150 shows -40% instead of 0%
+        val sub = listOf(
+            NavPoint(LocalDate.of(2023, 6, 1), 90.0),
+            NavPoint(LocalDate.of(2023, 9, 1), 120.0)
+        )
+        val ddPeriodOnly = FinanceMath.calculateDrawdownSeries(sub)
+        assertEquals(0.0, ddPeriodOnly.first().drawdownPercent, 1e-6)
+        val ddFromAth = FinanceMath.calculateDrawdownSeries(sub, baselinePeak = 150.0)
+        assertEquals(-40.0, ddFromAth.first().drawdownPercent, 1e-6)
+        assertEquals(-20.0, ddFromAth.last().drawdownPercent, 1e-6)
+
+        // Freefincal rolling 90d Ulcer Score: smoother fund beats volatile benchmark 100% of periods
+        val start = LocalDate.of(2023, 1, 1)
+        val smoothFund = (0..18).map { m -> NavPoint(start.plusMonths(m.toLong()), 100.0 + m * 1.5) }
+        val wildBench = (0..18).map { m -> NavPoint(start.plusMonths(m.toLong()), if (m % 2 == 0) 100.0 else 80.0) }
+        val us = FinanceMath.calculateFreefincalUlcerScore(smoothFund, wildBench)
+        assertNotNull(us)
+        assertEquals(100.0, us!!.ulcerScorePct, 1e-4)
+        assertTrue(us.fundAvgUlcer90d < us.benchAvgUlcer90d)
+
+        // Category normalization merges singular/plural AMFI variants
+        assertEquals("Large Cap Fund", FinanceMath.normalizeCategoryName("Open Ended Schemes ( Equity Scheme - Large Cap Fund )"))
+        assertEquals("Large Cap Fund", FinanceMath.normalizeCategoryName("Open Ended Schemes ( Equity Schemes - Large Cap Fund )"))
+        assertEquals("ELSS", FinanceMath.normalizeCategoryName("Open Ended Schemes ( Equity Schemes - ELSS- Tax Saver Fund )"))
+        assertEquals("ELSS", FinanceMath.normalizeCategoryName("Open Ended Schemes ( Equity Scheme - ELSS )"))
+        assertEquals("Large & Mid Cap Fund", FinanceMath.normalizeCategoryName("Open Ended Schemes ( Equity Schemes - Large & Mid Cap Fund )"))
+        assertEquals(147622, FinanceMath.defaultBenchmarkCodeForCategory("Mid Cap Fund", "Direct Plan"))
+        assertEquals(120716, FinanceMath.defaultBenchmarkCodeForCategory("Flexi Cap Fund", "Direct Plan"))
+        assertEquals(100822, FinanceMath.defaultBenchmarkCodeForCategory("Flexi Cap Fund", "Regular Plan"))
+    }
 }

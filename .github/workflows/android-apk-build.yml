@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.4.0
+          TAG: android-v1.5.0
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.4.0" \
-              --notes "Fixes startup fund-count flash (clarifies 9,240 scheme plans across 56 AMCs with loading states), extends bundled seed NAV history back to April 2006 (40 popular funds, 7,682 rows), adds an independent Drawdown range selector (1Y/3Y/5Y/10Y/MAX, defaulting to MAX) with Ulcer Index, and implements exact freefincal monthly Upside/Downside Capture Ratios, Capture Ratio (UCR/DCR), Ulcer Index, and Rolling Consistency (1Y/3Y/5Y) on both Scheme Detail and Compare screens. Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
+              --title "MF Explorer Android v1.5.0" \
+              --notes "Adds interactive floating value tooltips with horizontal and vertical dotted crosshair lines across all 6 charts (with epoch-day X mapping), audits and fixes Drawdown logic (date deduplication, Peak-to-Trough & Trough-to-Recovery durations, Within Range vs From All-Time High toggle, and Freefincal rolling 90-day Ulcer Score), and adds the new Freefincal Category Rankings page (normalized AMFI categories, 1Y/3Y/5Y rolling consistency, 90d Ulcer Score, Capture Ratios, >=70% screener filter, and per-category benchmark overrides). Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
           fi
