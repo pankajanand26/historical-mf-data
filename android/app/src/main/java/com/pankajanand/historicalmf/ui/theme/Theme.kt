@@ -6,113 +6,136 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.pankajanand.historicalmf.domain.ThemeMode
 
-val EmeraldPrimary = Color(0xFF006B54)
-val EmeraldLight = Color(0xFF34D399)
-val EmeraldContainerLight = Color(0xFFD1FAE5)
-val EmeraldContainerDark = Color(0xFF064E3B)
+// Minimalist Pure White & Slate/Cobalt palette (Apple Stocks / Coin / Stripe inspired)
+val CobaltPrimary = Color(0xFF2563EB)
+val CobaltDarkAccent = Color(0xFF60A5FA)
+val CobaltSoftLight = Color(0xFFEFF6FF)
+val CobaltSoftDark = Color(0xFF172554)
 
-val GainGreen = Color(0xFF059669)
-val GainGreenDark = Color(0xFF34D399)
-val GainBgLight = Color(0xFFECFDF5)
-val GainBgDark = Color(0xFF064E3B)
+val SlateInk = Color(0xFF0F172A)
+val SlateMuted = Color(0xFF64748B)
+val SlateBorderLight = Color(0xFFE2E8F0)
+val SlateCanvasLight = Color(0xFFF6F8FB)
+
+val SlateCanvasDark = Color(0xFF0B1120)
+val SlateSurfaceDark = Color(0xFF111827)
+val SlateElevatedDark = Color(0xFF1E293B)
+val SlateBorderDark = Color(0xFF1F2937)
+
+val GainGreen = Color(0xFF16A34A)
+val GainGreenDark = Color(0xFF4ADE80)
+val GainBgLight = Color(0xFFECFDF3)
+val GainBgDark = Color(0xFF052E16)
 
 val LossRed = Color(0xFFDC2626)
 val LossRedDark = Color(0xFFF87171)
 val LossBgLight = Color(0xFFFEF2F2)
-val LossBgDark = Color(0xFF7F1D1D)
+val LossBgDark = Color(0xFF450A0A)
 
 val ChartSeriesColors = listOf(
-    Color(0xFF00876A), // Emerald
-    Color(0xFF2563EB), // Royal Blue
-    Color(0xFFD97706), // Amber
-    Color(0xFF9333EA)  // Violet
+    Color(0xFF2563EB), // Cobalt
+    Color(0xFF0F172A), // Slate
+    Color(0xFF16A34A), // Emerald
+    Color(0xFFD97706)  // Amber
 )
 
+val LocalIsDarkTheme = staticCompositionLocalOf { false }
+
 private val LightColorScheme = lightColorScheme(
-    primary = EmeraldPrimary,
+    primary = CobaltPrimary,
     onPrimary = Color.White,
-    primaryContainer = EmeraldContainerLight,
-    onPrimaryContainer = Color(0xFF002117),
-    secondary = Color(0xFF3B665A),
+    primaryContainer = CobaltSoftLight,
+    onPrimaryContainer = Color(0xFF1E40AF),
+    secondary = Color(0xFF475569),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDCEEE7),
-    onSecondaryContainer = Color(0xFF0A201A),
-    tertiary = Color(0xFF2563EB),
+    secondaryContainer = Color(0xFFF1F5F9),
+    onSecondaryContainer = SlateInk,
+    tertiary = Color(0xFF0EA5E9),
     onTertiary = Color.White,
-    background = Color(0xFFF5F7F6),
-    onBackground = Color(0xFF101815),
+    background = SlateCanvasLight,
+    onBackground = SlateInk,
     surface = Color.White,
-    onSurface = Color(0xFF101815),
-    surfaceVariant = Color(0xFFEAF0ED),
-    onSurfaceVariant = Color(0xFF475550),
-    outline = Color(0xFFCBD5D1),
-    outlineVariant = Color(0xFFE2E8E5),
+    onSurface = SlateInk,
+    surfaceVariant = Color(0xFFF1F5F9),
+    onSurfaceVariant = SlateMuted,
+    outline = Color(0xFFCBD5E1),
+    outlineVariant = SlateBorderLight,
     error = LossRed,
     onError = Color.White
 )
 
 private val DarkColorScheme = darkColorScheme(
-    primary = EmeraldLight,
-    onPrimary = Color(0xFF00382B),
-    primaryContainer = EmeraldContainerDark,
-    onPrimaryContainer = Color(0xFFA7F3D0),
-    secondary = Color(0xFF8AB5A7),
-    onSecondary = Color(0xFF102A23),
-    secondaryContainer = Color(0xFF1E3A32),
-    onSecondaryContainer = Color(0xFFD1FAE5),
-    tertiary = Color(0xFF60A5FA),
-    onTertiary = Color(0xFF0B2545),
-    background = Color(0xFF0B110F),
-    onBackground = Color(0xFFE8F0EC),
-    surface = Color(0xFF131B18),
-    onSurface = Color(0xFFE8F0EC),
-    surfaceVariant = Color(0xFF1E2A26),
-    onSurfaceVariant = Color(0xFFA7B8B2),
-    outline = Color(0xFF33443E),
-    outlineVariant = Color(0xFF24312C),
+    primary = CobaltDarkAccent,
+    onPrimary = Color(0xFF0B1120),
+    primaryContainer = CobaltSoftDark,
+    onPrimaryContainer = Color(0xFFBFDBFE),
+    secondary = Color(0xFF94A3B8),
+    onSecondary = SlateCanvasDark,
+    secondaryContainer = SlateElevatedDark,
+    onSecondaryContainer = Color(0xFFE2E8F0),
+    tertiary = Color(0xFF38BDF8),
+    onTertiary = SlateCanvasDark,
+    background = SlateCanvasDark,
+    onBackground = Color(0xFFF1F5F9),
+    surface = SlateSurfaceDark,
+    onSurface = Color(0xFFF1F5F9),
+    surfaceVariant = SlateElevatedDark,
+    onSurfaceVariant = Color(0xFF94A3B8),
+    outline = Color(0xFF334155),
+    outlineVariant = SlateBorderDark,
     error = LossRedDark,
     onError = Color(0xFF450A0A)
 )
 
 private val AppTypography = Typography(
-    headlineLarge = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
-    headlineMedium = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
-    titleLarge = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+    headlineLarge = TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp),
+    headlineMedium = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp),
+    titleLarge = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+    titleMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp),
     titleSmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-    bodyLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 21.sp),
+    bodyLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal, lineHeight = 20.sp),
     bodyMedium = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 18.sp),
-    bodySmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Normal, lineHeight = 16.sp),
+    bodySmall = TextStyle(fontSize = 11.5.sp, fontWeight = FontWeight.Normal, lineHeight = 15.sp),
     labelLarge = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
     labelMedium = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
     labelSmall = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium)
 )
 
 @Composable
-fun gainColor(isDark: Boolean = isSystemInDarkTheme()): Color = if (isDark) GainGreenDark else GainGreen
+fun gainColor(): Color = if (LocalIsDarkTheme.current) GainGreenDark else GainGreen
 
 @Composable
-fun lossColor(isDark: Boolean = isSystemInDarkTheme()): Color = if (isDark) LossRedDark else LossRed
+fun lossColor(): Color = if (LocalIsDarkTheme.current) LossRedDark else LossRed
 
 @Composable
-fun gainBgColor(isDark: Boolean = isSystemInDarkTheme()): Color = if (isDark) GainBgDark else GainBgLight
+fun gainBgColor(): Color = if (LocalIsDarkTheme.current) GainBgDark else GainBgLight
 
 @Composable
-fun lossBgColor(isDark: Boolean = isSystemInDarkTheme()): Color = if (isDark) LossBgDark else LossBgLight
+fun lossBgColor(): Color = if (LocalIsDarkTheme.current) LossBgDark else LossBgLight
 
 @Composable
 fun MfExplorerTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    themeMode: ThemeMode = ThemeMode.LIGHT,
     content: @Composable () -> Unit
 ) {
-    MaterialTheme(
-        colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme,
-        typography = AppTypography,
-        content = content
-    )
+    val isDark = when (themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    CompositionLocalProvider(LocalIsDarkTheme provides isDark) {
+        MaterialTheme(
+            colorScheme = if (isDark) DarkColorScheme else LightColorScheme,
+            typography = AppTypography,
+            content = content
+        )
+    }
 }

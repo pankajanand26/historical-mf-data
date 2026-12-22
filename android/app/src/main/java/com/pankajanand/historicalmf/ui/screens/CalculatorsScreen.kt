@@ -10,16 +10,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
@@ -48,7 +46,7 @@ import com.pankajanand.historicalmf.data.MfRepository
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.Scheme
-import com.pankajanand.historicalmf.domain.SchemeFilter
+import com.pankajanand.historicalmf.ui.components.CleanCard
 import com.pankajanand.historicalmf.ui.components.InvestedVsValueChart
 import com.pankajanand.historicalmf.ui.components.SchemePickerDialog
 import com.pankajanand.historicalmf.ui.theme.gainColor
@@ -64,7 +62,6 @@ fun CalculatorsScreen(
     onConsumePreselection: () -> Unit = {}
 ) {
     val dataVersion by repository.dataVersion.collectAsState()
-    var schemes by remember { mutableStateOf<List<Scheme>>(emptyList()) }
     var selectedScheme by remember { mutableStateOf<Scheme?>(null) }
     var schemeHistory by remember { mutableStateOf<List<NavPoint>>(emptyList()) }
 
@@ -72,30 +69,27 @@ fun CalculatorsScreen(
     var isBacktestMode by remember { mutableStateOf(true) }
     var showPicker by remember { mutableStateOf(false) }
 
-    // Shared inputs
     var amountText by remember { mutableStateOf(if (preselectedIsSip) "10000" else "100000") }
     var backtestYears by remember { mutableIntStateOf(5) }
     var stepUpPercent by remember { mutableDoubleStateOf(0.0) }
 
-    // Projection inputs
     var expectedRate by remember { mutableDoubleStateOf(12.0) }
     var projectionYears by remember { mutableIntStateOf(10) }
 
     LaunchedEffect(dataVersion) {
-        schemes = repository.searchSchemes(SchemeFilter(), limit = 500)
-        if (selectedScheme == null && schemes.isNotEmpty()) {
-            selectedScheme = schemes.firstOrNull { it.schemeCode == preselectedSchemeCode } ?: schemes.first()
+        if (selectedScheme == null) {
+            selectedScheme = preselectedSchemeCode?.let { repository.getSchemeByCode(it) }
+                ?: repository.getSchemeByCode(118955) // HDFC Flexi Cap Direct Growth default with 96-month seed history
+                ?: repository.searchSchemes(com.pankajanand.historicalmf.domain.SchemeFilter(), limit = 1, offset = 0).firstOrNull()
         }
     }
 
-    LaunchedEffect(preselectedSchemeCode, preselectedIsSip, schemes) {
+    LaunchedEffect(preselectedSchemeCode, preselectedIsSip) {
         if (preselectedSchemeCode != null) {
             isSip = preselectedIsSip
             amountText = if (isSip) "10000" else "100000"
             isBacktestMode = true
-            schemes.firstOrNull { it.schemeCode == preselectedSchemeCode }?.let {
-                selectedScheme = it
-            }
+            repository.getSchemeByCode(preselectedSchemeCode)?.let { selectedScheme = it }
             onConsumePreselection()
         }
     }
@@ -105,7 +99,6 @@ fun CalculatorsScreen(
     }
 
     val amount = amountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-
     val endDate = remember(schemeHistory) { schemeHistory.lastOrNull()?.date ?: LocalDate.now() }
     val startDate = remember(schemeHistory, backtestYears, endDate) {
         val candidate = endDate.minusYears(backtestYears.toLong())
@@ -137,14 +130,17 @@ fun CalculatorsScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
             Column {
                 Text(
-                    "Calculators",
+                    "Tools & Calculators",
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 )
-                TabRow(selectedTabIndex = if (isSip) 0 else 1) {
+                TabRow(
+                    selectedTabIndex = if (isSip) 0 else 1,
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
                     Tab(
                         selected = isSip,
                         onClick = {
@@ -162,6 +158,7 @@ fun CalculatorsScreen(
                         text = { Text("Lumpsum") }
                     )
                 }
+                HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
 
@@ -170,9 +167,8 @@ fun CalculatorsScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Mode switch: Historical Backtest vs Projection
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = isBacktestMode,
@@ -186,19 +182,13 @@ fun CalculatorsScreen(
                 )
             }
 
-            // Inputs Card
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
+            CleanCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (isBacktestMode) {
-                        Text("Select Mutual Fund", style = MaterialTheme.typography.labelLarge)
+                        Text("Mutual Fund", style = MaterialTheme.typography.labelLarge)
                         OutlinedCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showPicker = true },
-                            shape = RoundedCornerShape(12.dp)
+                            modifier = Modifier.fillMaxWidth().clickable { showPicker = true },
+                            shape = RoundedCornerShape(10.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -230,7 +220,7 @@ fun CalculatorsScreen(
                         label = { Text(if (isSip) "Monthly SIP Amount (₹)" else "One-Time Amount (₹)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
 
@@ -261,7 +251,7 @@ fun CalculatorsScreen(
                                 }
                             }
                             Text(
-                                "Window: $startDate → $endDate (${schemeHistory.size} NAV points available)",
+                                "Window: $startDate → $endDate (${schemeHistory.size} NAV points locally)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -270,7 +260,7 @@ fun CalculatorsScreen(
                         Column {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("Expected Annual Return", style = MaterialTheme.typography.labelLarge)
-                                Text("${String.format("%.1f%%", expectedRate)}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                Text(String.format("%.1f%%", expectedRate), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             }
                             Slider(
                                 value = expectedRate.toFloat(),
@@ -307,27 +297,23 @@ fun CalculatorsScreen(
                 }
             }
 
-            // Results Card
             if (isBacktestMode && backtestResult != null) {
                 val res = backtestResult
                 val gainPositive = res.absoluteGain >= 0
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
+                CleanCard {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Backtest Result", style = MaterialTheme.typography.titleMedium)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            SummaryStat("Total Invested", FinanceMath.formatInr(res.totalInvested))
-                            SummaryStat("Current Value", FinanceMath.formatInr(res.currentValue), bold = true)
+                            CalcStat("Total Invested", FinanceMath.formatInr(res.totalInvested))
+                            CalcStat("Current Value", FinanceMath.formatInr(res.currentValue), bold = true)
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            SummaryStat(
+                            CalcStat(
                                 "Absolute Gain",
                                 "${FinanceMath.formatInr(res.absoluteGain)} (${FinanceMath.formatPercent(res.absoluteReturnPercent)})",
                                 valueColor = if (gainPositive) gainColor() else lossColor()
                             )
-                            SummaryStat(
+                            CalcStat(
                                 if (isSip) "XIRR (Annualized)" else "CAGR",
                                 res.annualizedReturnPercent?.let { FinanceMath.formatPercent(it) } ?: "—",
                                 valueColor = if ((res.annualizedReturnPercent ?: 0.0) >= 0) gainColor() else lossColor(),
@@ -335,30 +321,26 @@ fun CalculatorsScreen(
                             )
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            SummaryStat("Units Accumulated", String.format("%.3f", res.totalUnits))
-                            SummaryStat("Avg Buy NAV", FinanceMath.formatNav(res.averageNav))
+                            CalcStat("Units Accumulated", String.format("%.3f", res.totalUnits))
+                            CalcStat("Avg Buy NAV", FinanceMath.formatNav(res.averageNav))
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            SummaryStat("Installments", "${res.installmentsCount}")
-                            SummaryStat("Period", "${res.effectiveStartDate} → ${res.effectiveEndDate}")
+                            CalcStat("Installments", "${res.installmentsCount}")
+                            CalcStat("Period", "${res.effectiveStartDate} → ${res.effectiveEndDate}")
                         }
-                        Spacer(Modifier.height(4.dp))
                         InvestedVsValueChart(series = res.series)
                     }
                 }
             } else if (!isBacktestMode && projectionResult != null) {
                 val res = projectionResult
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
+                CleanCard {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Projected Wealth", style = MaterialTheme.typography.titleMedium)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            SummaryStat("Total Invested", FinanceMath.formatInr(res.totalInvested))
-                            SummaryStat("Estimated Value", FinanceMath.formatInr(res.estimatedValue), bold = true)
+                            CalcStat("Total Invested", FinanceMath.formatInr(res.totalInvested))
+                            CalcStat("Estimated Value", FinanceMath.formatInr(res.estimatedValue), bold = true)
                         }
-                        SummaryStat(
+                        CalcStat(
                             "Estimated Wealth Gain",
                             FinanceMath.formatInr(res.estimatedGain),
                             valueColor = gainColor(),
@@ -368,13 +350,11 @@ fun CalculatorsScreen(
                     }
                 }
             } else if (isBacktestMode) {
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
+                CleanCard {
                     Text(
-                        "Not enough historical NAV points for this scheme and date window. Try opening the scheme detail screen and tapping the cloud icon to fetch full history.",
+                        "Only ${schemeHistory.size} NAV point(s) stored locally for this scheme. Open Sync → GitHub Release Archive (funds.db.tar.gz) to import complete historical NAVs for every fund.",
                         style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)
                     )
                 }
@@ -385,7 +365,7 @@ fun CalculatorsScreen(
     if (showPicker) {
         SchemePickerDialog(
             title = "Select Mutual Fund",
-            schemes = schemes,
+            repository = repository,
             onDismiss = { showPicker = false },
             onSelect = { selectedScheme = it }
         )
@@ -393,7 +373,7 @@ fun CalculatorsScreen(
 }
 
 @Composable
-private fun SummaryStat(
+private fun CalcStat(
     label: String,
     value: String,
     valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,

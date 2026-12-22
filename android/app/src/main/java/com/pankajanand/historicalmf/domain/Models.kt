@@ -228,3 +228,24 @@ sealed interface SyncStatus {
     data class Success(val message: String) : SyncStatus
     data class Error(val message: String) : SyncStatus
 }
+
+data class MarketSnapshot(
+    val totalSchemes: Int = 0,
+    val totalAmcs: Int = 0,
+    val totalCategories: Int = 0,
+    val gainersCount: Int = 0,
+    val losersCount: Int = 0,
+    val flatCount: Int = 0,
+    val latestDate: String? = null
+)
+
+enum class ThemeMode(val key: String, val label: String) {
+    SYSTEM("system", "System"),
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark");
+
+    companion object {
+        fun fromKey(key: String?): ThemeMode =
+            entries.firstOrNull { it.key == key } ?: LIGHT
+    }
+}

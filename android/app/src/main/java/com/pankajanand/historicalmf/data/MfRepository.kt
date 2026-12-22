@@ -4,17 +4,20 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.StatFs
 import com.pankajanand.historicalmf.domain.AllocationSlice
 import com.pankajanand.historicalmf.domain.CashFlow
 import com.pankajanand.historicalmf.domain.DbStats
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.GitHubReleaseInfo
 import com.pankajanand.historicalmf.domain.HoldingSummary
+import com.pankajanand.historicalmf.domain.MarketSnapshot
 import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.PortfolioSummary
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
 import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.SchemeFilter
+import com.pankajanand.historicalmf.domain.ThemeMode
 import com.pankajanand.historicalmf.domain.TxType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,39 +38,83 @@ class MfRepository(private val context: Context) {
     private val _dataVersion = MutableStateFlow(0L)
     val dataVersion: StateFlow<Long> = _dataVersion.asStateFlow()
 
+    private val _themeMode = MutableStateFlow(ThemeMode.LIGHT)
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
     private fun notifyChanged() {
         _dataVersion.value = _dataVersion.value + 1L
     }
 
+    suspend fun loadThemePreference() = withContext(Dispatchers.IO) {
+        _themeMode.value = ThemeMode.fromKey(dbHelper.getMeta(MfDatabaseHelper.META_THEME_MODE))
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) = withContext(Dispatchers.IO) {
+        dbHelper.setMeta(MfDatabaseHelper.META_THEME_MODE, mode.key)
+        _themeMode.value = mode
+    }
+
+    /**
+     * Loads the bundled historical seed (38 funds, 2019–2026) AND the full AMFI catalog
+     * (8,242+ active funds across latest 2 trading days). Safe for upgrading v1.0.0 users
+     * without losing watchlist, compare list, or portfolio transactions.
+     */
     suspend fun ensureSeedLoaded() = withContext(Dispatchers.IO) {
-        if (!dbHelper.isSeeded()) {
-            loadBundledSeed()
+        loadThemePreference()
+        val needsSeed = !dbHelper.isSeeded()
+        val needsFullCatalog = dbHelper.getMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED) != "true"
+        if (needsSeed || needsFullCatalog) {
+            if (needsSeed) {
+                loadAssetCsv("seed_nav.csv")
+                dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
+            }
+            if (needsFullCatalog) {
+                loadAssetCsv("catalog_latest.csv")
+                dbHelper.setMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED, "true")
+            }
+            dbHelper.refreshLatestNavForAllSchemes()
+            dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Catalog (8,200+ funds) — Sync GitHub Release for full history")
+            dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
+            notifyChanged()
         }
     }
 
-    suspend fun loadBundledSeed(): Int = withContext(Dispatchers.IO) {
+    private fun loadAssetCsv(assetName: String): Int {
         var count = 0
-        context.assets.open("seed_nav.csv").use { input ->
+        context.assets.open(assetName).use { input ->
             count = AmfiCsvParser.parseStream(
                 inputStream = input,
-                onBatch = { batch -> dbHelper.upsertRecords(batch) }
+                onBatch = { batch -> dbHelper.upsertRecords(batch) },
+                batchSize = 2000
             )
         }
-        dbHelper.refreshLatestNavForAllSchemes()
-        dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
-        dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Seed (38 funds, 2019–2026)")
-        dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
-        notifyChanged()
-        count
+        return count
     }
 
     suspend fun resetToBundledSeed(): Int = withContext(Dispatchers.IO) {
         dbHelper.clearCatalogAndNav()
-        loadBundledSeed()
+        val seedCount = loadAssetCsv("seed_nav.csv")
+        val catCount = loadAssetCsv("catalog_latest.csv")
+        dbHelper.refreshLatestNavForAllSchemes()
+        dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
+        dbHelper.setMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED, "true")
+        dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Catalog (8,200+ funds)")
+        dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
+        notifyChanged()
+        seedCount + catCount
     }
 
-    suspend fun searchSchemes(filter: SchemeFilter, limit: Int = 300): List<Scheme> =
-        withContext(Dispatchers.IO) { dbHelper.searchSchemes(filter, limit) }
+    suspend fun countSchemes(filter: SchemeFilter): Int =
+        withContext(Dispatchers.IO) { dbHelper.countSchemes(filter) }
+
+    suspend fun searchSchemes(filter: SchemeFilter, limit: Int = 100, offset: Int = 0): List<Scheme> =
+        withContext(Dispatchers.IO) { dbHelper.searchSchemes(filter, limit, offset) }
+
+    suspend fun getTopMovers(gainers: Boolean, limit: Int = 5): List<Scheme> =
+        withContext(Dispatchers.IO) { dbHelper.getTopMovers(gainers, limit) }
+
+    suspend fun getMarketSnapshot(): MarketSnapshot =
+        withContext(Dispatchers.IO) { dbHelper.getMarketSnapshot() }
 
     suspend fun getSchemeByCode(schemeCode: Int): Scheme? =
         withContext(Dispatchers.IO) { dbHelper.getSchemeByCode(schemeCode) }
@@ -197,23 +244,6 @@ class MfRepository(private val context: Context) {
         count
     }
 
-    suspend fun syncSchemeFullHistory(schemeCode: Int): Int = withContext(Dispatchers.IO) {
-        val response = syncService.fetchFullHistoryFromMfApi(schemeCode)
-        if (response.points.isEmpty()) {
-            throw IllegalStateException("No historical NAV records returned for scheme $schemeCode")
-        }
-        dbHelper.upsertNavHistoryForScheme(
-            schemeCode = schemeCode,
-            points = response.points,
-            schemeName = response.schemeName.ifBlank { null },
-            amc = response.amc.ifBlank { null },
-            category = response.category.ifBlank { null }
-        )
-        dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
-        notifyChanged()
-        response.points.size
-    }
-
     suspend fun downloadAndImportFullRelease(
         release: GitHubReleaseInfo,
         isCancelled: () -> Boolean,
@@ -310,7 +340,6 @@ class MfRepository(private val context: Context) {
         val holdings = mutableListOf<HoldingSummary>()
         val portfolioCashFlows = mutableListOf<CashFlow>()
         var totalRealized = 0.0
-
         val today = LocalDate.now()
 
         for ((code, schemeTxs) in grouped) {
@@ -399,9 +428,6 @@ class MfRepository(private val context: Context) {
         }
         val portfolioXirr = FinanceMath.calculateXirr(allFlowsWithCurrent)
 
-        val categoryAllocation = buildAllocation(holdings, totalCurrent) { it.category }
-        val amcAllocation = buildAllocation(holdings, totalCurrent) { it.amc }
-
         PortfolioSummary(
             totalInvested = totalInvested,
             currentValue = totalCurrent,
@@ -412,8 +438,8 @@ class MfRepository(private val context: Context) {
             dayChangePercent = totalDayChangePct,
             xirrPercent = portfolioXirr,
             holdings = holdings.sortedByDescending { it.currentValue },
-            categoryAllocation = categoryAllocation,
-            amcAllocation = amcAllocation
+            categoryAllocation = buildAllocation(holdings, totalCurrent) { it.category },
+            amcAllocation = buildAllocation(holdings, totalCurrent) { it.amc }
         )
     }
 
@@ -443,6 +469,15 @@ class MfRepository(private val context: Context) {
             )
         }
         return sb.toString()
+    }
+
+    fun getAvailableStorageBytes(): Long {
+        return try {
+            val stat = StatFs(context.filesDir.absolutePath)
+            stat.availableBytes
+        } catch (_: Exception) {
+            0L
+        }
     }
 
     fun isOnWifi(): Boolean {

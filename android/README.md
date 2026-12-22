@@ -1,29 +1,22 @@
 # MF Explorer (Android)
 
-Native Android app built with **Kotlin + Jetpack Compose (Material 3)** for exploring historical Indian mutual fund NAV data from `pankajanand26/historical-mf-data` and AMFI.
+Native Android app built with **Kotlin + Jetpack Compose (Material 3)** using a clean minimalist **Pure White & Slate/Cobalt** design (with in-app Light / Dark / System theme toggle).
 
 ## Features
-- **Explore & Search**: Search by scheme name, scheme code, ISIN, AMC, or category with filters (Direct/Regular, Growth/IDCW, AMC, Category) and sorting (Name, Highest NAV, 1D Gainers/Losers, Code).
-- **Scheme Details & Interactive Chart**: Scrubbable NAV history chart (`1M`, `3M`, `6M`, `1Y`, `3Y`, `5Y`, `MAX`), trailing returns (`1M/3M/6M/1Y` abs, `3Y/5Y/MAX` CAGR), annualized volatility, max drawdown, scheme metadata & ISINs, and one-tap full history fetch from `api.mfapi.in`.
-- **Watchlist & Compare**: Star favorite funds and compare up to 4 funds side-by-side with a Base-100 normalized growth chart and full metrics table.
-- **SIP & Lumpsum Calculators**: Historical backtests using real SQLite NAV data (with annual step-up %, XIRR/CAGR, units accumulated, and Invested vs Value chart) plus future compound projections.
-- **Portfolio Tracker**: Record BUY/SELL transactions with auto-NAV lookup by date, compute unrealized/realized P&L, day's change, holding & portfolio XIRR, category/AMC allocation bars, and export transactions to CSV.
-- **Data Sync Manager (Offline-first SQLite)**:
-  - Preloaded compact seed (`app/src/main/assets/seed_nav.csv`: 38 popular funds, 2019–2026)
-  - Fast daily CSV sync & 7/30-day backfill from GitHub raw (`data/YYYY/MM/DD.csv`)
-  - Live AMFI `NAVAll.txt` sync
-  - Per-fund full daily history from `api.mfapi.in/mf/{schemeCode}`
-  - GitHub Release checker & optional streaming `funds.db.tar.gz` importer (with Wi-Fi guard & large-file warning since releases are ~1.5 GB compressed)
-  - Local SAF file import (`.csv`, `.txt`, `.db`, `.tar.gz`)
+- **Home Overview Dashboard**: Market snapshot KPIs (total funds, AMCs, advancing vs declining), portfolio summary card, quick action pills, watchlist preview, and Top Gainers / Top Losers (1D · Growth).
+- **Explore All Funds**: All **8,242+ active Indian mutual funds** across 55 AMCs and 95 categories bundled offline (`assets/catalog_latest.csv`), with dense hairline rows, live search (name, code, ISIN, AMC, category), filters (Direct/Regular, Growth/IDCW, AMC, Category), sort sheet, and infinite-scroll pagination.
+- **Scheme Details & Interactive Chart**: Touch-scrubbable NAV history chart (`1M`–`MAX`), trailing returns (`1M/3M/6M/1Y` abs, `3Y/5Y/MAX` CAGR), volatility, max drawdown, ISIN/metadata, and quick links to calculators & portfolio.
+- **Watchlist & Compare**: Bookmark favorite funds and compare up to 4 funds side-by-side with a Base-100 normalized growth chart and metrics matrix.
+- **Tools & Calculators**: SIP & Lumpsum historical backtests (annual step-up %, XIRR/CAGR, units, Invested vs Value chart) and future compound projections.
+- **Portfolio Tracker**: BUY/SELL transactions with auto-NAV lookup by date, unrealized/realized P&L, day's change, holding & portfolio XIRR, category/AMC allocation bars, and CSV share export.
+- **Data Sync (GitHub Releases Primary)**:
+  - Primary full-history sync from `pankajanand26/historical-mf-data` GitHub Releases (`funds.db.tar.gz`) with streaming extraction, Wi-Fi toggle, and free-storage readout
+  - Lightweight daily CSV sync & 7/30-day backfill from GitHub repo (`data/YYYY/MM/DD.csv`)
+  - Local SAF file import (`.db`, `.tar.gz`, `.csv`) and reset to bundled catalog
 
 ## Build & Run
 ```bash
 cd android
-gradle testDebugUnitTest
-gradle assembleDebug
+gradle testDebugUnitTest assembleDebug
 ```
 Or open the `android/` directory directly in Android Studio.
-
-## Notes
-- Handles both legacy (pre-2026) and 2026 AMFI CSV schemas dynamically via header detection.
-- `funds.db` imports validate numeric NAVs & ISO dates safely to skip malformed rows.

@@ -1,5 +1,6 @@
 package com.pankajanand.historicalmf.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,20 +14,26 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,13 +46,43 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.pankajanand.historicalmf.data.MfRepository
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.Scheme
+import com.pankajanand.historicalmf.domain.SchemeFilter
 import com.pankajanand.historicalmf.domain.TimeRange
 import com.pankajanand.historicalmf.ui.theme.gainBgColor
 import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossBgColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
+import kotlinx.coroutines.delay
+
+@Composable
+fun CleanCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val shape = RoundedCornerShape(14.dp)
+    if (onClick != null) {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            onClick = onClick,
+            shape = shape,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            content = content
+        )
+    } else {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = shape,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            content = content
+        )
+    }
+}
 
 @Composable
 fun ChangePill(percent: Double?, modifier: Modifier = Modifier) {
@@ -55,9 +92,9 @@ fun ChangePill(percent: Double?, modifier: Modifier = Modifier) {
     val bg = if (positive) gainBgColor() else lossBgColor()
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(5.dp))
             .background(bg)
-            .padding(horizontal = 7.dp, vertical = 3.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text(
             text = FinanceMath.formatPercent(percent),
@@ -78,9 +115,9 @@ fun TagBadge(
     if (text.isBlank()) return
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(4.dp))
             .background(containerColor)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .padding(horizontal = 5.dp, vertical = 2.dp)
     ) {
         Text(
             text = text,
@@ -88,6 +125,115 @@ fun TagBadge(
             color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Compact dense Apple-Stocks / Coin inspired scheme row with hairline divider.
+ */
+@Composable
+fun SchemeDenseRow(
+    scheme: Scheme,
+    onClick: () -> Unit,
+    onToggleWatchlist: (() -> Unit)? = null,
+    onToggleCompare: (() -> Unit)? = null
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    scheme.schemeName,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${scheme.shortAmc} · ${scheme.plan}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TagBadge(
+                        text = scheme.optionType,
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    if (scheme.category.isNotBlank()) {
+                        Text(
+                            scheme.shortCategory,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    scheme.latestNav?.let { FinanceMath.formatNav(it) } ?: "—",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(2.dp))
+                if (scheme.dayChangePercent != null) {
+                    ChangePill(scheme.dayChangePercent)
+                } else {
+                    Text(
+                        scheme.latestDate ?: "—",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (onToggleCompare != null || onToggleWatchlist != null) {
+                Spacer(Modifier.width(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onToggleCompare != null) {
+                        IconButton(onClick = onToggleCompare, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.Default.CompareArrows,
+                                contentDescription = "Compare",
+                                tint = if (scheme.isCompared) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (onToggleWatchlist != null) {
+                        IconButton(onClick = onToggleWatchlist, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                if (scheme.isWatchlisted) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
+                                contentDescription = "Watchlist",
+                                tint = if (scheme.isWatchlisted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 16.dp),
+            thickness = 0.75.dp,
+            color = MaterialTheme.colorScheme.outlineVariant
         )
     }
 }
@@ -103,7 +249,7 @@ fun RangeSelectorRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(4.dp),
+            .padding(3.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         TimeRange.entries.forEach { range ->
@@ -111,10 +257,10 @@ fun RangeSelectorRow(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(7.dp))
                     .background(if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent)
                     .clickable { onSelect(range) }
-                    .padding(vertical = 7.dp),
+                    .padding(vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -128,30 +274,32 @@ fun RangeSelectorRow(
     }
 }
 
+/**
+ * Live SQL-backed searchable picker that searches across ALL 8,200+ schemes in SQLite.
+ */
 @Composable
 fun SchemePickerDialog(
     title: String,
-    schemes: List<Scheme>,
+    repository: MfRepository,
     onDismiss: () -> Unit,
     onSelect: (Scheme) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    val filtered = remember(query, schemes) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) schemes
-        else schemes.filter {
-            it.schemeName.lowercase().contains(q) ||
-                it.schemeCode.toString().contains(q) ||
-                it.isinPayout.lowercase().contains(q) ||
-                it.amc.lowercase().contains(q)
-        }
+    var results by remember { mutableStateOf<List<Scheme>>(emptyList()) }
+    var totalCount by remember { mutableStateOf(0) }
+
+    LaunchedEffect(query) {
+        if (query.isNotEmpty()) delay(150)
+        val filter = SchemeFilter(query = query)
+        totalCount = repository.countSchemes(filter)
+        results = repository.searchSchemes(filter, limit = 80, offset = 0)
     }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -160,7 +308,14 @@ fun SchemePickerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(title, style = MaterialTheme.typography.titleLarge)
+                    Column {
+                        Text(title, style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "$totalCount matching funds",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "Close")
                     }
@@ -172,17 +327,22 @@ fun SchemePickerDialog(
                     placeholder = { Text("Search name, code, ISIN, AMC...") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(10.dp))
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp)
+                        .heightIn(max = 380.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp)
                 ) {
-                    items(filtered.take(100), key = { it.schemeCode }) { scheme ->
+                    items(results, key = { it.schemeCode }) { scheme ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -190,7 +350,7 @@ fun SchemePickerDialog(
                                     onSelect(scheme)
                                     onDismiss()
                                 }
-                                .padding(vertical = 10.dp, horizontal = 4.dp)
+                                .padding(vertical = 9.dp, horizontal = 4.dp)
                         ) {
                             Text(
                                 scheme.schemeName,

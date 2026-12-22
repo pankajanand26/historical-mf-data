@@ -1,33 +1,38 @@
 package com.pankajanand.historicalmf.data
 
 import com.pankajanand.historicalmf.domain.GitHubReleaseInfo
-import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.ParsedNavRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
+import org.json.JSONArray
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * Syncs mutual fund data strictly from GitHub Releases (`funds.db.tar.gz`),
+ * raw GitHub daily CSVs (`data/YYYY/MM/DD.csv`), and AMFI live `NAVAll.txt`.
+ */
 class MfSyncService {
 
     companion object {
         const val GITHUB_OWNER = "pankajanand26"
         const val GITHUB_REPO = "historical-mf-data"
         const val LATEST_RELEASE_API = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+        const val RELEASES_API = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=15"
         const val RAW_CSV_BASE = "https://raw.githubusercontent.com/$GITHUB_OWNER/$GITHUB_REPO/master/data"
         const val AMFI_LIVE_URL = "https://www.amfiindia.com/spages/NAVAll.txt"
-        const val MFAPI_BASE = "https://api.mfapi.in/mf"
     }
 
+    /**
+     * Fetches the latest data release that contains `funds.db.tar.gz` (skipping Android APK releases).
+     */
     suspend fun fetchLatestGitHubRelease(): GitHubReleaseInfo = withContext(Dispatchers.IO) {
-        val conn = openConnection(LATEST_RELEASE_API)
+        val conn = openConnection(RELEASES_API)
         conn.setRequestProperty("Accept", "application/vnd.github+json")
         try {
             val code = conn.responseCode
@@ -35,32 +40,25 @@ class MfSyncService {
                 throw IllegalStateException("GitHub API returned HTTP $code")
             }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(body)
-            val tag = json.optString("tag_name", "unknown")
-            val published = json.optString("published_at", "")
-            val assets = json.optJSONArray("assets")
-            var assetName = "funds.db.tar.gz"
-            var assetSize = 0L
-            var downloadUrl = ""
-            if (assets != null) {
+            val arr = org.json.JSONArray(body)
+            for (rIdx in 0 until arr.length()) {
+                val json = arr.getJSONObject(rIdx)
+                val assets = json.optJSONArray("assets") ?: continue
                 for (i in 0 until assets.length()) {
                     val a = assets.getJSONObject(i)
                     val name = a.optString("name", "")
-                    if (name.endsWith(".tar.gz") || name.endsWith(".db")) {
-                        assetName = name
-                        assetSize = a.optLong("size", 0L)
-                        downloadUrl = a.optString("browser_download_url", "")
-                        break
+                    if (name.endsWith(".db.tar.gz") || name.endsWith(".tar.gz") || name.endsWith(".db")) {
+                        return@withContext GitHubReleaseInfo(
+                            tagName = json.optString("tag_name", "unknown"),
+                            publishedAt = json.optString("published_at", ""),
+                            assetName = name,
+                            assetSizeBytes = a.optLong("size", 0L),
+                            downloadUrl = a.optString("browser_download_url", "")
+                        )
                     }
                 }
             }
-            GitHubReleaseInfo(
-                tagName = tag,
-                publishedAt = published,
-                assetName = assetName,
-                assetSizeBytes = assetSize,
-                downloadUrl = downloadUrl
-            )
+            throw IllegalStateException("No funds.db.tar.gz release asset found in repository releases.")
         } finally {
             conn.disconnect()
         }
@@ -114,53 +112,6 @@ class MfSyncService {
         }
     }
 
-    data class SchemeFullHistoryResponse(
-        val schemeName: String,
-        val amc: String,
-        val category: String,
-        val points: List<NavPoint>
-    )
-
-    suspend fun fetchFullHistoryFromMfApi(schemeCode: Int): SchemeFullHistoryResponse = withContext(Dispatchers.IO) {
-        val conn = openConnection("$MFAPI_BASE/$schemeCode")
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("MFapi returned HTTP $code for scheme $schemeCode")
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(body)
-            val meta = json.optJSONObject("meta")
-            val schemeName = meta?.optString("scheme_name", "").orEmpty()
-            val amc = meta?.optString("fund_house", "").orEmpty()
-            val category = meta?.optString("scheme_category", "").orEmpty()
-            val data = json.optJSONArray("data")
-            val fmt = DateTimeFormatter.ofPattern("dd-MM-yyyy", Locale.ENGLISH)
-            val points = mutableListOf<NavPoint>()
-            if (data != null) {
-                for (i in 0 until data.length()) {
-                    val item = data.getJSONObject(i)
-                    val dateStr = item.optString("date", "")
-                    val navStr = item.optString("nav", "")
-                    val nav = navStr.toDoubleOrNull() ?: continue
-                    if (nav <= 0.0) continue
-                    try {
-                        points.add(NavPoint(LocalDate.parse(dateStr, fmt), nav))
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-            SchemeFullHistoryResponse(
-                schemeName = schemeName,
-                amc = amc,
-                category = category,
-                points = points.sortedBy { it.date }
-            )
-        } finally {
-            conn.disconnect()
-        }
-    }
-
     suspend fun downloadAndExtractReleaseDb(
         downloadUrl: String,
         expectedBytes: Long,
@@ -169,7 +120,7 @@ class MfSyncService {
         isCancelled: () -> Boolean,
         onProgress: (String, Float?) -> Unit
     ) = withContext(Dispatchers.IO) {
-        val conn = openConnection(downloadUrl, readTimeoutMs = 120_000)
+        val conn = openConnection(downloadUrl, readTimeoutMs = 180_000)
         try {
             val code = conn.responseCode
             if (code !in 200..299) {
@@ -177,8 +128,8 @@ class MfSyncService {
             }
             val totalBytes = if (conn.contentLengthLong > 0) conn.contentLengthLong else expectedBytes
             var downloaded = 0L
-            val buf = ByteArray(64 * 1024)
-            BufferedInputStream(conn.inputStream, 64 * 1024).use { input ->
+            val buf = ByteArray(128 * 1024)
+            BufferedInputStream(conn.inputStream, 128 * 1024).use { input ->
                 FileOutputStream(tempTarGzFile).use { output ->
                     while (true) {
                         if (isCancelled()) {
@@ -193,7 +144,7 @@ class MfSyncService {
                             val mbDone = downloaded / (1024.0 * 1024.0)
                             val mbTotal = totalBytes / (1024.0 * 1024.0)
                             onProgress(
-                                String.format(Locale.ENGLISH, "Downloading %.1f / %.1f MB...", mbDone, mbTotal),
+                                String.format(Locale.ENGLISH, "Downloading %.1f / %.1f MB (%.0f%%)...", mbDone, mbTotal, pct * 100f),
                                 pct * 0.7f
                             )
                         }
@@ -205,7 +156,7 @@ class MfSyncService {
         }
 
         if (isCancelled()) throw InterruptedException("Cancelled")
-        onProgress("Extracting funds.db...", 0.75f)
+        onProgress("Extracting funds.db from archive...", 0.75f)
         val ok = tempTarGzFile.inputStream().use { input ->
             AmfiCsvParser.extractDbFromTarGz(input, extractedDbFile) { bytes ->
                 if (isCancelled()) throw InterruptedException("Cancelled")
@@ -215,7 +166,7 @@ class MfSyncService {
         }
         tempTarGzFile.delete()
         if (!ok) {
-            throw IllegalStateException("No SQLite .db file found inside archive")
+            throw IllegalStateException("No SQLite .db file found inside release archive")
         }
     }
 
@@ -224,7 +175,7 @@ class MfSyncService {
         conn.instanceFollowRedirects = true
         conn.connectTimeout = 15_000
         conn.readTimeout = readTimeoutMs
-        conn.setRequestProperty("User-Agent", "HistoricalMFExplorer-Android/1.0")
+        conn.setRequestProperty("User-Agent", "HistoricalMFExplorer-Android/1.1")
         return conn
     }
 }

@@ -280,8 +280,7 @@ class MfDatabaseHelper(private val context: Context) :
         }
     }
 
-    fun searchSchemes(filter: SchemeFilter, limit: Int = 300): List<Scheme> {
-        val db = readableDatabase
+    private fun buildFilterWhere(filter: SchemeFilter): Pair<String, Array<String>> {
         val whereClauses = mutableListOf<String>()
         val args = mutableListOf<String>()
 
@@ -311,13 +310,27 @@ class MfDatabaseHelper(private val context: Context) :
         }
 
         val whereSql = if (whereClauses.isEmpty()) "" else "WHERE " + whereClauses.joinToString(" AND ")
+        return whereSql to args.toTypedArray()
+    }
+
+    fun countSchemes(filter: SchemeFilter): Int {
+        val (whereSql, args) = buildFilterWhere(filter)
+        return readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM scheme_data s $whereSql",
+            args
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+    }
+
+    fun searchSchemes(filter: SchemeFilter, limit: Int = 100, offset: Int = 0): List<Scheme> {
+        val db = readableDatabase
+        val (whereSql, args) = buildFilterWhere(filter)
         val orderSql = when (filter.sort) {
             SortOption.NAME_ASC -> "s.scheme_name ASC"
             SortOption.NAV_DESC -> "COALESCE(s.latest_nav, 0) DESC"
             SortOption.DAY_CHANGE_DESC ->
-                "CASE WHEN s.prev_nav IS NOT NULL AND s.prev_nav > 0 THEN ((s.latest_nav - s.prev_nav) / s.prev_nav) ELSE -999 END DESC"
+                "CASE WHEN s.prev_nav IS NOT NULL AND s.prev_nav > 0 AND s.latest_nav IS NOT NULL THEN ((s.latest_nav - s.prev_nav) / s.prev_nav) ELSE -999 END DESC"
             SortOption.DAY_CHANGE_ASC ->
-                "CASE WHEN s.prev_nav IS NOT NULL AND s.prev_nav > 0 THEN ((s.latest_nav - s.prev_nav) / s.prev_nav) ELSE 999 END ASC"
+                "CASE WHEN s.prev_nav IS NOT NULL AND s.prev_nav > 0 AND s.latest_nav IS NOT NULL THEN ((s.latest_nav - s.prev_nav) / s.prev_nav) ELSE 999 END ASC"
             SortOption.CODE_ASC -> "s.scheme_code ASC"
         }
 
@@ -331,16 +344,59 @@ class MfDatabaseHelper(private val context: Context) :
             LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
             $whereSql
             ORDER BY $orderSql
-            LIMIT $limit
+            LIMIT $limit OFFSET $offset
         """.trimIndent()
 
-        return db.rawQuery(sql, args.toTypedArray()).use { cursor ->
+        return db.rawQuery(sql, args).use { cursor ->
             val result = mutableListOf<Scheme>()
             while (cursor.moveToNext()) {
                 result.add(readScheme(cursor))
             }
             result
         }
+    }
+
+    fun getTopMovers(gainers: Boolean, limit: Int = 5): List<Scheme> {
+        val db = readableDatabase
+        val order = if (gainers) "DESC" else "ASC"
+        val filterCond = if (gainers) "((s.latest_nav - s.prev_nav) / s.prev_nav) > 0" else "((s.latest_nav - s.prev_nav) / s.prev_nav) < 0"
+        val sql = """
+            SELECT s.scheme_code, s.scheme_name, s.amc, s.category, s.plan, s.option_type,
+                   s.isin_payout, s.isin_reinvestment, s.latest_nav, s.latest_date, s.prev_nav,
+                   CASE WHEN w.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_watch,
+                   CASE WHEN c.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_comp
+            FROM scheme_data s
+            LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
+            LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
+            WHERE s.latest_nav IS NOT NULL AND s.prev_nav IS NOT NULL AND s.prev_nav > 0
+              AND s.option_type = 'Growth'
+              AND ABS((s.latest_nav - s.prev_nav) / s.prev_nav) < 0.25
+              AND $filterCond
+            ORDER BY ((s.latest_nav - s.prev_nav) / s.prev_nav) $order
+            LIMIT $limit
+        """.trimIndent()
+        return db.rawQuery(sql, null).use { cursor ->
+            val list = mutableListOf<Scheme>()
+            while (cursor.moveToNext()) list.add(readScheme(cursor))
+            list
+        }
+    }
+
+    fun getMarketSnapshot(): com.pankajanand.historicalmf.domain.MarketSnapshot {
+        val db = readableDatabase
+        fun queryInt(sql: String): Int = db.rawQuery(sql, null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val latestDate = db.rawQuery("SELECT MAX(latest_date) FROM scheme_data", null).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+        return com.pankajanand.historicalmf.domain.MarketSnapshot(
+            totalSchemes = queryInt("SELECT COUNT(*) FROM scheme_data"),
+            totalAmcs = queryInt("SELECT COUNT(DISTINCT amc) FROM scheme_data WHERE amc != ''"),
+            totalCategories = queryInt("SELECT COUNT(DISTINCT category) FROM scheme_data WHERE category != ''"),
+            gainersCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav > prev_nav"),
+            losersCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav < prev_nav"),
+            flatCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav = prev_nav"),
+            latestDate = latestDate
+        )
     }
 
     fun getSchemeByCode(schemeCode: Int): Scheme? {
@@ -720,9 +776,11 @@ class MfDatabaseHelper(private val context: Context) :
 
     companion object {
         const val DB_NAME = "mf_explorer.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
         const val META_LAST_SYNC = "last_sync_time"
         const val META_DATA_SOURCE = "data_source"
         const val META_SEED_LOADED = "seed_loaded"
+        const val META_FULL_CATALOG_LOADED = "full_catalog_loaded"
+        const val META_THEME_MODE = "theme_mode"
     }
 }

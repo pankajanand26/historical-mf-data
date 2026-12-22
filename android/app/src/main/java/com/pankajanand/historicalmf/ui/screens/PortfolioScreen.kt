@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,8 +25,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -64,9 +61,9 @@ import com.pankajanand.historicalmf.domain.HoldingSummary
 import com.pankajanand.historicalmf.domain.PortfolioSummary
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
 import com.pankajanand.historicalmf.domain.Scheme
-import com.pankajanand.historicalmf.domain.SchemeFilter
 import com.pankajanand.historicalmf.domain.TxType
 import com.pankajanand.historicalmf.ui.components.AllocationBreakdownCard
+import com.pankajanand.historicalmf.ui.components.CleanCard
 import com.pankajanand.historicalmf.ui.components.SchemePickerDialog
 import com.pankajanand.historicalmf.ui.components.TagBadge
 import com.pankajanand.historicalmf.ui.theme.gainBgColor
@@ -91,20 +88,17 @@ fun PortfolioScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var summary by remember { mutableStateOf(PortfolioSummary()) }
     var transactions by remember { mutableStateOf<List<PortfolioTransaction>>(emptyList()) }
-    var allSchemes by remember { mutableStateOf<List<Scheme>>(emptyList()) }
     var showAddDialog by remember { mutableStateOf(false) }
     var preselectedScheme by remember { mutableStateOf<Scheme?>(null) }
 
     LaunchedEffect(dataVersion) {
         summary = repository.computePortfolioSummary()
         transactions = repository.getAllTransactions()
-        allSchemes = repository.searchSchemes(SchemeFilter(), limit = 500)
     }
 
-    LaunchedEffect(preselectedSchemeCode, allSchemes) {
+    LaunchedEffect(preselectedSchemeCode) {
         if (preselectedSchemeCode != null) {
-            preselectedScheme = allSchemes.firstOrNull { it.schemeCode == preselectedSchemeCode }
-                ?: repository.getSchemeByCode(preselectedSchemeCode)
+            preselectedScheme = repository.getSchemeByCode(preselectedSchemeCode)
             showAddDialog = true
             onConsumePreselection()
         }
@@ -114,8 +108,10 @@ fun PortfolioScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    preselectedScheme = allSchemes.firstOrNull()
-                    showAddDialog = true
+                    scope.launch {
+                        preselectedScheme = repository.getSchemeByCode(118955)
+                        showAddDialog = true
+                    }
                 },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -130,12 +126,12 @@ fun PortfolioScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .padding(padding)
         ) {
-            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp) {
+            Surface(color = MaterialTheme.colorScheme.surface) {
                 Column {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
+                            .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -154,7 +150,10 @@ fun PortfolioScreen(
                             }
                         }
                     }
-                    TabRow(selectedTabIndex = selectedTab) {
+                    TabRow(
+                        selectedTabIndex = selectedTab,
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
                         Tab(
                             selected = selectedTab == 0,
                             onClick = { selectedTab = 0 },
@@ -166,6 +165,7 @@ fun PortfolioScreen(
                             text = { Text("Transactions (${transactions.size})") }
                         )
                     }
+                    HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
 
@@ -175,16 +175,11 @@ fun PortfolioScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 88.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item {
-                        PortfolioHeroCard(summary)
-                    }
+                    item { PortfolioHeroCard(summary) }
 
                     if (summary.holdings.isEmpty()) {
                         item {
-                            Card(
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
+                            CleanCard {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(24.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
@@ -192,15 +187,15 @@ fun PortfolioScreen(
                                     Text("No holdings yet", style = MaterialTheme.typography.titleMedium)
                                     Spacer(Modifier.height(6.dp))
                                     Text(
-                                        "Tap + to record your first BUY transaction. NAV is auto-filled from your offline AMFI database.",
+                                        "Tap + to record your first BUY transaction. NAV is auto-filled from your local SQLite database.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Spacer(Modifier.height(14.dp))
-                                    Button(onClick = {
-                                        preselectedScheme = allSchemes.firstOrNull()
-                                        showAddDialog = true
-                                    }) {
+                                    Button(
+                                        onClick = { showAddDialog = true },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
                                         Text("Add Transaction")
                                     }
                                 }
@@ -208,10 +203,7 @@ fun PortfolioScreen(
                         }
                     } else {
                         item {
-                            Card(
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                            ) {
+                            CleanCard {
                                 Column(modifier = Modifier.padding(16.dp)) {
                                     Text("Category Allocation", style = MaterialTheme.typography.titleMedium)
                                     Spacer(Modifier.height(10.dp))
@@ -221,10 +213,7 @@ fun PortfolioScreen(
                         }
                         if (summary.amcAllocation.size > 1) {
                             item {
-                                Card(
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                                ) {
+                                CleanCard {
                                     Column(modifier = Modifier.padding(16.dp)) {
                                         Text("AMC Allocation", style = MaterialTheme.typography.titleMedium)
                                         Spacer(Modifier.height(10.dp))
@@ -276,7 +265,6 @@ fun PortfolioScreen(
     if (showAddDialog) {
         AddTransactionDialog(
             repository = repository,
-            schemes = allSchemes,
             initialScheme = preselectedScheme,
             onDismiss = { showAddDialog = false },
             onSave = { tx ->
@@ -293,38 +281,40 @@ fun PortfolioScreen(
 @Composable
 private fun PortfolioHeroCard(summary: PortfolioSummary) {
     val pnlPos = summary.unrealizedPnl >= 0
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary)
-    ) {
+    CleanCard {
         Column(modifier = Modifier.fillMaxWidth().padding(18.dp)) {
             Text(
-                "Current Value",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f)
+                "CURRENT PORTFOLIO VALUE",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(Modifier.height(4.dp))
             Text(
                 FinanceMath.formatInr(summary.currentValue, decimals = 2),
-                style = MaterialTheme.typography.headlineLarge,
-                color = MaterialTheme.colorScheme.onPrimary
+                style = MaterialTheme.typography.headlineLarge
             )
             Spacer(Modifier.height(14.dp))
+            HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 HeroStat("Invested", FinanceMath.formatInr(summary.totalInvested))
                 HeroStat(
                     "Unrealized P&L",
-                    "${FinanceMath.formatInr(summary.unrealizedPnl)} (${FinanceMath.formatPercent(summary.unrealizedPnlPercent)})"
+                    "${if (pnlPos) "+" else ""}${FinanceMath.formatInr(summary.unrealizedPnl)} (${FinanceMath.formatPercent(summary.unrealizedPnlPercent)})",
+                    valueColor = if (pnlPos) gainColor() else lossColor()
                 )
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 HeroStat(
                     "XIRR",
-                    summary.xirrPercent?.let { FinanceMath.formatPercent(it) } ?: "—"
+                    summary.xirrPercent?.let { FinanceMath.formatPercent(it) } ?: "—",
+                    valueColor = if ((summary.xirrPercent ?: 0.0) >= 0) gainColor() else lossColor()
                 )
                 HeroStat(
                     "1D Change",
-                    "${if (summary.dayChangeValue >= 0) "+" else ""}${FinanceMath.formatInr(summary.dayChangeValue, 2)} (${FinanceMath.formatPercent(summary.dayChangePercent)})"
+                    "${if (summary.dayChangeValue >= 0) "+" else ""}${FinanceMath.formatInr(summary.dayChangeValue, 2)}",
+                    valueColor = if (summary.dayChangeValue >= 0) gainColor() else lossColor()
                 )
                 if (summary.realizedPnl != 0.0) {
                     HeroStat("Realized", FinanceMath.formatInr(summary.realizedPnl))
@@ -335,30 +325,21 @@ private fun PortfolioHeroCard(summary: PortfolioSummary) {
 }
 
 @Composable
-private fun HeroStat(label: String, value: String) {
+private fun HeroStat(
+    label: String,
+    value: String,
+    valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface
+) {
     Column {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f)
-        )
-        Text(
-            value,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onPrimary
-        )
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = valueColor)
     }
 }
 
 @Composable
 private fun HoldingCard(holding: HoldingSummary, onClick: () -> Unit) {
     val pnlPos = holding.unrealizedPnl >= 0
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
+    CleanCard(onClick = onClick) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -366,12 +347,7 @@ private fun HoldingCard(holding: HoldingSummary, onClick: () -> Unit) {
                 verticalAlignment = Alignment.Top
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        holding.schemeName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Text(holding.schemeName, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(
                         "${String.format("%.3f", holding.unitsHeld)} units · Avg ${FinanceMath.formatNav(holding.avgBuyNav)}",
                         style = MaterialTheme.typography.bodySmall,
@@ -380,11 +356,7 @@ private fun HoldingCard(holding: HoldingSummary, onClick: () -> Unit) {
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        FinanceMath.formatInr(holding.currentValue, 2),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text(FinanceMath.formatInr(holding.currentValue, 2), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
                         "${if (pnlPos) "+" else ""}${FinanceMath.formatInr(holding.unrealizedPnl)} (${FinanceMath.formatPercent(holding.unrealizedPnlPercent)})",
                         style = MaterialTheme.typography.labelSmall,
@@ -393,20 +365,12 @@ private fun HoldingCard(holding: HoldingSummary, onClick: () -> Unit) {
                     )
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Invested ${FinanceMath.formatInr(holding.investedValue)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("NAV ${FinanceMath.formatNav(holding.latestNav)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
-                    "Invested: ${FinanceMath.formatInr(holding.investedValue)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    "NAV: ${FinanceMath.formatNav(holding.latestNav)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    "XIRR: ${holding.xirrPercent?.let { FinanceMath.formatPercent(it) } ?: "—"}",
+                    "XIRR ${holding.xirrPercent?.let { FinanceMath.formatPercent(it) } ?: "—"}",
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                     color = if ((holding.xirrPercent ?: 0.0) >= 0) gainColor() else lossColor()
@@ -419,10 +383,7 @@ private fun HoldingCard(holding: HoldingSummary, onClick: () -> Unit) {
 @Composable
 private fun TransactionCard(tx: PortfolioTransaction, onDelete: () -> Unit) {
     val isBuy = tx.txType == TxType.BUY
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
+    CleanCard {
         Row(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -456,12 +417,11 @@ private fun TransactionCard(tx: PortfolioTransaction, onDelete: () -> Unit) {
 @Composable
 private fun AddTransactionDialog(
     repository: MfRepository,
-    schemes: List<Scheme>,
     initialScheme: Scheme?,
     onDismiss: () -> Unit,
     onSave: (PortfolioTransaction) -> Unit
 ) {
-    var selectedScheme by remember { mutableStateOf(initialScheme ?: schemes.firstOrNull()) }
+    var selectedScheme by remember { mutableStateOf(initialScheme) }
     var txType by remember { mutableStateOf(TxType.BUY) }
     var dateText by remember { mutableStateOf(LocalDate.now().toString()) }
     var amountText by remember { mutableStateOf("10000") }
@@ -471,7 +431,6 @@ private fun AddTransactionDialog(
     var showPicker by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    // Auto-lookup historical NAV when scheme or date changes
     LaunchedEffect(selectedScheme?.schemeCode, dateText) {
         val code = selectedScheme?.schemeCode ?: return@LaunchedEffect
         val parsedDate = try { LocalDate.parse(dateText.trim()) } catch (_: Exception) { null } ?: return@LaunchedEffect
@@ -499,7 +458,7 @@ private fun AddTransactionDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            selectedScheme?.schemeName ?: "Select Mutual Fund",
+                            selectedScheme?.schemeName ?: "Tap to select fund",
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -510,11 +469,7 @@ private fun AddTransactionDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TxType.entries.forEach { t ->
-                        FilterChip(
-                            selected = txType == t,
-                            onClick = { txType = t },
-                            label = { Text(t.label) }
-                        )
+                        FilterChip(selected = txType == t, onClick = { txType = t }, label = { Text(t.label) })
                     }
                 }
                 OutlinedTextField(
@@ -609,9 +564,7 @@ private fun AddTransactionDialog(
                         )
                     )
                 }
-            }) {
-                Text("Save")
-            }
+            }) { Text("Save") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
@@ -621,7 +574,7 @@ private fun AddTransactionDialog(
     if (showPicker) {
         SchemePickerDialog(
             title = "Select Mutual Fund",
-            schemes = schemes,
+            repository = repository,
             onDismiss = { showPicker = false },
             onSelect = { selectedScheme = it }
         )

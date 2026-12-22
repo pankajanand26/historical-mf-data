@@ -1,5 +1,6 @@
 package com.pankajanand.historicalmf.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,8 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,10 +54,11 @@ import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.ReturnsSummary
 import com.pankajanand.historicalmf.domain.RiskMetrics
 import com.pankajanand.historicalmf.domain.Scheme
-import com.pankajanand.historicalmf.domain.SchemeFilter
 import com.pankajanand.historicalmf.domain.TimeRange
+import com.pankajanand.historicalmf.ui.components.CleanCard
 import com.pankajanand.historicalmf.ui.components.NormalizedCompareChart
 import com.pankajanand.historicalmf.ui.components.RangeSelectorRow
+import com.pankajanand.historicalmf.ui.components.SchemeDenseRow
 import com.pankajanand.historicalmf.ui.components.SchemePickerDialog
 import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
@@ -82,7 +83,6 @@ fun WatchlistCompareScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var watchlist by remember { mutableStateOf<List<Scheme>>(emptyList()) }
     var compareList by remember { mutableStateOf<List<Scheme>>(emptyList()) }
-    var allSchemes by remember { mutableStateOf<List<Scheme>>(emptyList()) }
     var compareAnalytics by remember { mutableStateOf<List<CompareFundAnalytics>>(emptyList()) }
     var compareRange by remember { mutableStateOf(TimeRange.THREE_YEARS) }
     var showAddComparePicker by remember { mutableStateOf(false) }
@@ -90,7 +90,6 @@ fun WatchlistCompareScreen(
     LaunchedEffect(dataVersion) {
         watchlist = repository.getWatchlistSchemes()
         compareList = repository.getCompareSchemes()
-        allSchemes = repository.searchSchemes(SchemeFilter(), limit = 500)
         compareAnalytics = compareList.map { s ->
             val hist = repository.getNavHistory(s.schemeCode)
             CompareFundAnalytics(
@@ -107,14 +106,17 @@ fun WatchlistCompareScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp) {
+        Surface(color = MaterialTheme.colorScheme.surface) {
             Column {
                 Text(
-                    "Watchlist & Compare",
+                    "Watchlist",
                     style = MaterialTheme.typography.headlineMedium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 )
-                TabRow(selectedTabIndex = selectedTab) {
+                TabRow(
+                    selectedTabIndex = selectedTab,
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
@@ -126,6 +128,7 @@ fun WatchlistCompareScreen(
                         text = { Text("Compare (${compareList.size}/4)") }
                     )
                 }
+                HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
 
@@ -136,7 +139,7 @@ fun WatchlistCompareScreen(
                         Text("Your watchlist is empty", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Tap the bookmark icon on any mutual fund in Explore to track it here.",
+                            "Tap the bookmark icon on any fund in Explore to track it here.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -145,11 +148,10 @@ fun WatchlistCompareScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     items(watchlist, key = { it.schemeCode }) { scheme ->
-                        SchemeCard(
+                        SchemeDenseRow(
                             scheme = scheme,
                             onClick = { onOpenScheme(scheme.schemeCode) },
                             onToggleWatchlist = {
@@ -174,7 +176,7 @@ fun WatchlistCompareScreen(
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -183,48 +185,45 @@ fun WatchlistCompareScreen(
                     Button(
                         onClick = { showAddComparePicker = true },
                         enabled = compareList.size < 4,
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null)
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Add Fund (${compareList.size}/4)")
                     }
                     if (compareList.isNotEmpty()) {
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                repository.clearCompareList()
-                                onShowMessage("Compare list cleared")
-                            }
-                        }) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    repository.clearCompareList()
+                                    onShowMessage("Compare list cleared")
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
                             Text("Clear")
                         }
                     }
                 }
 
                 if (compareAnalytics.isEmpty()) {
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
+                    CleanCard {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text("Compare up to 4 mutual funds", style = MaterialTheme.typography.titleMedium)
+                            Text("Compare up to 4 funds", style = MaterialTheme.typography.titleMedium)
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "View normalized Base-100 growth curves, trailing returns, CAGR, volatility, and max drawdown side by side.",
+                                "View Base-100 normalized growth curves, trailing returns, CAGR, volatility, and max drawdown side by side.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 } else {
-                    // Normalized growth chart
-                    Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
+                    CleanCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text("Normalized Growth (Base 100)", style = MaterialTheme.typography.titleMedium)
                             Spacer(Modifier.height(10.dp))
@@ -240,18 +239,18 @@ fun WatchlistCompareScreen(
                         }
                     }
 
-                    // Selected fund chips with remove
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         compareList.forEach { s ->
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                    modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
@@ -261,31 +260,27 @@ fun WatchlistCompareScreen(
                                     )
                                     IconButton(
                                         onClick = { scope.launch { repository.toggleCompare(s.schemeCode) } },
-                                        modifier = Modifier.padding(0.dp)
+                                        modifier = Modifier.size(28.dp)
                                     ) {
-                                        Icon(Icons.Default.Close, contentDescription = "Remove")
+                                        Icon(Icons.Default.Close, contentDescription = "Remove", modifier = Modifier.size(15.dp))
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Side-by-side comparison table
-                    Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
+                    CleanCard {
                         Column(
                             modifier = Modifier
                                 .padding(16.dp)
                                 .horizontalScroll(rememberScrollState())
                         ) {
-                            Text("Side-by-Side Comparison", style = MaterialTheme.typography.titleMedium)
+                            Text("Side-by-Side Metrics", style = MaterialTheme.typography.titleMedium)
                             Spacer(Modifier.height(10.dp))
-                            val labelW = 115.dp
+                            val labelW = 110.dp
                             val colW = 135.dp
 
-                            Row(Modifier.padding(vertical = 6.dp)) {
+                            Row(Modifier.padding(vertical = 4.dp)) {
                                 Text("Metric", Modifier.width(labelW), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                 compareAnalytics.forEach { a ->
                                     TextButton(
@@ -303,7 +298,7 @@ fun WatchlistCompareScreen(
                                     }
                                 }
                             }
-                            HorizontalDivider()
+                            HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
                             CompareRow("Latest NAV", compareAnalytics.map { it.scheme.latestNav?.let { n -> FinanceMath.formatNav(n) } ?: "—" }, labelW, colW)
                             ComparePctRow("1D Change", compareAnalytics.map { it.scheme.dayChangePercent }, labelW, colW)
                             ComparePctRow("1M Return", compareAnalytics.map { it.returns.oneMonth }, labelW, colW)
@@ -330,7 +325,7 @@ fun WatchlistCompareScreen(
     if (showAddComparePicker) {
         SchemePickerDialog(
             title = "Add Fund to Compare",
-            schemes = allSchemes,
+            repository = repository,
             onDismiss = { showAddComparePicker = false },
             onSelect = { scheme ->
                 scope.launch {
@@ -350,7 +345,7 @@ private fun CompareRow(label: String, values: List<String>, labelW: androidx.com
             Text(v, Modifier.width(colW).padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
@@ -371,5 +366,5 @@ private fun ComparePctRow(label: String, values: List<Double?>, labelW: androidx
             )
         }
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
 }

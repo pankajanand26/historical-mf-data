@@ -1,5 +1,6 @@
 package com.pankajanand.historicalmf.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,12 +21,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Calculate
-import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -34,8 +33,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -55,6 +56,7 @@ import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.TimeRange
 import com.pankajanand.historicalmf.ui.components.ChangePill
+import com.pankajanand.historicalmf.ui.components.CleanCard
 import com.pankajanand.historicalmf.ui.components.NavHistoryChart
 import com.pankajanand.historicalmf.ui.components.RangeSelectorRow
 import com.pankajanand.historicalmf.ui.components.TagBadge
@@ -70,8 +72,9 @@ fun SchemeDetailScreen(
     schemeCode: Int,
     repository: MfRepository,
     onBack: () -> Unit,
-    onOpenCalculator: (Int, Boolean) -> Unit, // schemeCode, isSip
+    onOpenCalculator: (Int, Boolean) -> Unit,
     onAddToPortfolio: (Int) -> Unit,
+    onGoToSync: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -81,7 +84,6 @@ fun SchemeDetailScreen(
     var fullHistory by remember { mutableStateOf<List<NavPoint>>(emptyList()) }
     var selectedRange by remember { mutableStateOf(TimeRange.ONE_YEAR) }
     var scrubbedPoint by remember { mutableStateOf<NavPoint?>(null) }
-    var isFetchingHistory by remember { mutableStateOf(false) }
 
     LaunchedEffect(schemeCode, dataVersion) {
         scheme = repository.getSchemeByCode(schemeCode)
@@ -111,71 +113,53 @@ fun SchemeDetailScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        scheme?.schemeName ?: "Scheme #$schemeCode",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    IconButton(
-                        enabled = !isFetchingHistory,
-                        onClick = {
-                            scope.launch {
-                                isFetchingHistory = true
-                                try {
-                                    val count = repository.syncSchemeFullHistory(schemeCode)
-                                    onShowMessage("Synced $count full historical NAV points from MFapi.in")
-                                } catch (e: Exception) {
-                                    onShowMessage("History sync failed: ${e.message}")
-                                } finally {
-                                    isFetchingHistory = false
+            Column {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                    title = {
+                        Text(
+                            scheme?.shortAmc ?: "Scheme #$schemeCode",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    actions = {
+                        scheme?.let { s ->
+                            IconButton(onClick = {
+                                scope.launch {
+                                    val (added, err) = repository.toggleCompare(s.schemeCode)
+                                    onShowMessage(err ?: if (added) "Added to Compare" else "Removed from Compare")
                                 }
+                            }) {
+                                Icon(
+                                    Icons.Default.CompareArrows,
+                                    contentDescription = "Compare",
+                                    tint = if (s.isCompared) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        }
-                    ) {
-                        if (isFetchingHistory) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.CloudDownload, contentDescription = "Fetch full history")
+                            IconButton(onClick = {
+                                scope.launch {
+                                    val added = repository.toggleWatchlist(s.schemeCode)
+                                    onShowMessage(if (added) "Added to Watchlist" else "Removed from Watchlist")
+                                }
+                            }) {
+                                Icon(
+                                    if (s.isWatchlisted) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
+                                    contentDescription = "Watchlist",
+                                    tint = if (s.isWatchlisted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
-                    scheme?.let { s ->
-                        IconButton(onClick = {
-                            scope.launch {
-                                val (added, err) = repository.toggleCompare(s.schemeCode)
-                                onShowMessage(err ?: if (added) "Added to Compare" else "Removed from Compare")
-                            }
-                        }) {
-                            Icon(
-                                Icons.Default.CompareArrows,
-                                contentDescription = "Compare",
-                                tint = if (s.isCompared) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(onClick = {
-                            scope.launch {
-                                val added = repository.toggleWatchlist(s.schemeCode)
-                                onShowMessage(if (added) "Added to Watchlist" else "Removed from Watchlist")
-                            }
-                        }) {
-                            Icon(
-                                if (s.isWatchlisted) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
-                                contentDescription = "Watchlist",
-                                tint = if (s.isWatchlisted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            )
+                )
+                HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            }
         }
     ) { padding ->
         val s = scheme
@@ -193,13 +177,10 @@ fun SchemeDetailScreen(
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Hero card
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
+            // Hero Chart Card
+            CleanCard {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(s.schemeName, style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(6.dp))
@@ -210,7 +191,7 @@ fun SchemeDetailScreen(
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         TagBadge(s.optionType)
-                        TagBadge(s.shortAmc)
+                        TagBadge(s.shortCategory)
                     }
                     Spacer(Modifier.height(14.dp))
 
@@ -238,13 +219,12 @@ fun SchemeDetailScreen(
                         if (scrubbedPoint == null) {
                             ChangePill(s.dayChangePercent)
                         } else if (rangePoints.isNotEmpty()) {
-                            val diff = FinanceMath.calculateAbsoluteReturn(rangePoints.first().nav, scrubbedPoint!!.nav)
-                            ChangePill(diff)
+                            ChangePill(FinanceMath.calculateAbsoluteReturn(rangePoints.first().nav, scrubbedPoint!!.nav))
                         }
                     }
 
                     rangeReturn?.let { (absRet, cagr) ->
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             absRet?.let {
                                 Text(
@@ -273,12 +253,35 @@ fun SchemeDetailScreen(
                         selected = selectedRange,
                         onSelect = { selectedRange = it }
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Tip: Tap or drag across the chart to inspect any historical NAV. Tap the cloud icon above to fetch daily history from MFapi.in.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+                    if (fullHistory.size <= 5) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            onClick = onGoToSync,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.CloudSync,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "Only ${fullHistory.size} recent NAV points stored locally. Sync funds.db.tar.gz from GitHub Releases to view full historical chart & CAGR.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -290,7 +293,7 @@ fun SchemeDetailScreen(
                 Button(
                     onClick = { onOpenCalculator(s.schemeCode, true) },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(10.dp)
                 ) {
                     Icon(Icons.Default.Calculate, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -299,14 +302,14 @@ fun SchemeDetailScreen(
                 OutlinedButton(
                     onClick = { onOpenCalculator(s.schemeCode, false) },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(10.dp)
                 ) {
                     Text("Lumpsum", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = { onAddToPortfolio(s.schemeCode) },
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(10.dp)
                 ) {
                     Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -315,12 +318,9 @@ fun SchemeDetailScreen(
             }
 
             // Trailing Returns
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Historical Returns", style = MaterialTheme.typography.titleMedium)
+            CleanCard {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Historical Returns & Risk", style = MaterialTheme.typography.titleMedium)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MetricTile("1M Abs", returnsSummary.oneMonth, Modifier.weight(1f))
                         MetricTile("3M Abs", returnsSummary.threeMonths, Modifier.weight(1f))
@@ -338,12 +338,12 @@ fun SchemeDetailScreen(
                             Modifier.weight(1f)
                         )
                         InfoTile(
-                            "Volatility (${selectedRange.label})",
+                            "Volatility",
                             riskMetrics.annualizedVolatility?.let { String.format("%.2f%%", it) } ?: "—",
                             Modifier.weight(1f)
                         )
                         InfoTile(
-                            "Max Drawdown",
+                            "Max DD",
                             riskMetrics.maxDrawdown?.let { String.format("%.2f%%", it) } ?: "—",
                             Modifier.weight(1f)
                         )
@@ -351,12 +351,9 @@ fun SchemeDetailScreen(
                 }
             }
 
-            // Scheme Details
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Scheme Metadata
+            CleanCard {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Scheme Information", style = MaterialTheme.typography.titleMedium)
                     DetailRow("Scheme Code", s.schemeCode.toString())
                     DetailRow("AMC", s.amc.ifBlank { "—" })
@@ -364,7 +361,7 @@ fun SchemeDetailScreen(
                     DetailRow("Plan / Option", "${s.plan} · ${s.optionType}")
                     DetailRow("ISIN (Growth / Payout)", s.isinPayout.ifBlank { "—" })
                     DetailRow("ISIN (Reinvestment)", s.isinReinvestment.ifBlank { "—" })
-                    DetailRow("Recorded NAV Points", "${fullHistory.size}")
+                    DetailRow("NAV Data Points", "${fullHistory.size}")
                     DetailRow(
                         "Date Coverage",
                         if (fullHistory.isNotEmpty()) "${fullHistory.first().date} → ${fullHistory.last().date}" else "—"
@@ -379,7 +376,7 @@ fun SchemeDetailScreen(
 private fun MetricTile(label: String, value: Double?, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
             .padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -402,7 +399,7 @@ private fun MetricTile(label: String, value: Double?, modifier: Modifier = Modif
 private fun InfoTile(label: String, value: String, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
             .padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -429,6 +426,6 @@ private fun DetailRow(label: String, value: String) {
                 overflow = TextOverflow.Ellipsis
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
     }
 }

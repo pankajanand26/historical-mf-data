@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.0.0
+          TAG: android-v1.1.0
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.0.0" \
-              --notes "Native Android app (Kotlin + Jetpack Compose, Material 3) built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
+              --title "MF Explorer Android v1.1.0" \
+              --notes "Redesigned Pure White & Slate/Cobalt UI with Home Overview Dashboard, all 8,242+ active AMFI mutual funds bundled offline, infinite-scroll pagination, and GitHub Release (\`funds.db.tar.gz\`) sync. Built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
           fi

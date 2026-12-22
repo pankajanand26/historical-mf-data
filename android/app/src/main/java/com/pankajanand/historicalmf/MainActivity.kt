@@ -4,17 +4,21 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Calculate
-import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -23,6 +27,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -40,6 +46,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.pankajanand.historicalmf.ui.screens.CalculatorsScreen
 import com.pankajanand.historicalmf.ui.screens.ExploreScreen
+import com.pankajanand.historicalmf.ui.screens.HomeScreen
 import com.pankajanand.historicalmf.ui.screens.PortfolioScreen
 import com.pankajanand.historicalmf.ui.screens.SchemeDetailScreen
 import com.pankajanand.historicalmf.ui.screens.SyncScreen
@@ -48,11 +55,11 @@ import com.pankajanand.historicalmf.ui.theme.MfExplorerTheme
 import kotlinx.coroutines.launch
 
 private enum class BottomTab(val route: String, val label: String, val icon: ImageVector) {
+    Home("home", "Home", Icons.Default.Home),
     Explore("explore", "Explore", Icons.Default.Search),
     Watchlist("watchlist", "Watchlist", Icons.Default.Bookmark),
-    Calculators("calculators", "Calculators", Icons.Default.Calculate),
-    Portfolio("portfolio", "Portfolio", Icons.Default.AccountBalanceWallet),
-    Sync("sync", "Sync", Icons.Default.CloudSync)
+    Tools("tools", "Tools", Icons.Default.Calculate),
+    Portfolio("portfolio", "Portfolio", Icons.Default.AccountBalanceWallet)
 }
 
 class MainActivity : ComponentActivity() {
@@ -62,7 +69,8 @@ class MainActivity : ComponentActivity() {
         val repo = (application as MfExplorerApp).repository
 
         setContent {
-            MfExplorerTheme {
+            val themeMode by repo.themeMode.collectAsState()
+            MfExplorerTheme(themeMode = themeMode) {
                 MfExplorerRoot(repo)
             }
         }
@@ -99,7 +107,17 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
 
     if (!ready) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CircularProgressIndicator()
+                Text(
+                    "Loading 8,200+ mutual funds...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         return
     }
@@ -112,14 +130,20 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar {
-                    BottomTab.entries.forEach { tab ->
-                        NavigationBarItem(
-                            selected = currentRoute == tab.route,
-                            onClick = { navigateToTab(tab.route) },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) }
-                        )
+                Column {
+                    HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp
+                    ) {
+                        BottomTab.entries.forEach { tab ->
+                            NavigationBarItem(
+                                selected = currentRoute == tab.route,
+                                onClick = { navigateToTab(tab.route) },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = { Text(tab.label) }
+                            )
+                        }
                     }
                 }
             }
@@ -127,14 +151,29 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
     ) { padding ->
         NavHost(
             navController = navController,
-            startDestination = BottomTab.Explore.route,
+            startDestination = BottomTab.Home.route,
             modifier = Modifier.padding(padding)
         ) {
+            composable(BottomTab.Home.route) {
+                HomeScreen(
+                    repository = repository,
+                    onOpenScheme = { code -> navController.navigate("scheme/$code") },
+                    onGoExplore = { navigateToTab(BottomTab.Explore.route) },
+                    onGoWatchlist = { navigateToTab(BottomTab.Watchlist.route) },
+                    onGoCalculators = { isSip ->
+                        calcIsSip = isSip
+                        navigateToTab(BottomTab.Tools.route)
+                    },
+                    onGoPortfolio = { navigateToTab(BottomTab.Portfolio.route) },
+                    onGoSync = { navController.navigate("sync") },
+                    onShowMessage = ::showMessage
+                )
+            }
             composable(BottomTab.Explore.route) {
                 ExploreScreen(
                     repository = repository,
                     onOpenScheme = { code -> navController.navigate("scheme/$code") },
-                    onGoToSync = { navigateToTab(BottomTab.Sync.route) },
+                    onGoToSync = { navController.navigate("sync") },
                     onShowMessage = ::showMessage
                 )
             }
@@ -145,7 +184,7 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
                     onShowMessage = ::showMessage
                 )
             }
-            composable(BottomTab.Calculators.route) {
+            composable(BottomTab.Tools.route) {
                 CalculatorsScreen(
                     repository = repository,
                     preselectedSchemeCode = calcSchemeCode,
@@ -162,9 +201,10 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
                     onShowMessage = ::showMessage
                 )
             }
-            composable(BottomTab.Sync.route) {
+            composable("sync") {
                 SyncScreen(
                     repository = repository,
+                    onBack = { navController.popBackStack() },
                     onShowMessage = ::showMessage
                 )
             }
@@ -180,12 +220,13 @@ private fun MfExplorerRoot(repository: com.pankajanand.historicalmf.data.MfRepos
                     onOpenCalculator = { schemeCode, isSip ->
                         calcSchemeCode = schemeCode
                         calcIsSip = isSip
-                        navigateToTab(BottomTab.Calculators.route)
+                        navigateToTab(BottomTab.Tools.route)
                     },
                     onAddToPortfolio = { schemeCode ->
                         portfolioSchemeCode = schemeCode
                         navigateToTab(BottomTab.Portfolio.route)
                     },
+                    onGoToSync = { navController.navigate("sync") },
                     onShowMessage = ::showMessage
                 )
             }
