@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -39,10 +39,29 @@ jobs:
       - name: Run unit tests and assemble debug APK
         run: gradle testDebugUnitTest assembleDebug --no-daemon
 
+      - name: Prepare APK filename
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/MFExplorer-debug.apk
+
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: MFExplorer-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/debug/MFExplorer-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Attach APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: android-v1.0.0
+          APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" --clobber
+          else
+            gh release create "$TAG" "$APK_PATH" \
+              --target "$GITHUB_SHA" \
+              --latest=false \
+              --title "MF Explorer Android v1.0.0" \
+              --notes "Native Android app (Kotlin + Jetpack Compose, Material 3) built from branch \`feat/android-app\` (commit \`${GITHUB_SHA::7}\`)."
+          fi
