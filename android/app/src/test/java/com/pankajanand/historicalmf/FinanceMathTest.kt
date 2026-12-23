@@ -3,6 +3,7 @@ package com.pankajanand.historicalmf
 import com.pankajanand.historicalmf.domain.CashFlow
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.NavPoint
+import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.SipDataIssue
 import com.pankajanand.historicalmf.domain.SipSimulationOutcome
 import com.pankajanand.historicalmf.domain.TimeRange
@@ -1023,5 +1024,286 @@ class FinanceMathTest {
         assertEquals("Index Funds", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Index Funds - Equity Funds )").name)
         assertEquals(com.pankajanand.historicalmf.domain.SebiGroup.LIFE_CYCLE, com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Life Cycle Funds - Life Cycle Fund with Maturity of 15 Years )").group)
         assertEquals("Children's Fund", com.pankajanand.historicalmf.domain.SebiCategories.classify("Open Ended Schemes ( Children\u00E2\u20AC\u2122s Fund - Childrens' Fund )").name)
+    }
+
+    private fun comparisonScheme(code: Int, plan: String) = Scheme(
+        schemeCode = code,
+        schemeName = "Test Fund $plan Plan",
+        category = "Open Ended Schemes ( Equity Scheme - Flexi Cap Fund )",
+        plan = plan,
+        optionType = "Growth"
+    )
+
+    private fun monthlyNavHistory(
+        start: LocalDate,
+        months: Int,
+        annualReturnPercent: Double
+    ): List<NavPoint> {
+        val rate = annualReturnPercent / 100.0
+        return (0..months).map { month ->
+            NavPoint(
+                date = start.plusMonths(month.toLong()),
+                nav = 100.0 * Math.pow(1.0 + rate, month / 12.0)
+            )
+        }
+    }
+
+    @Test
+    fun directRegularComparisonAlignsStaleLatestNavToCommonEndDate() {
+        val start = LocalDate.of(2019, 1, 1)
+        val direct = monthlyNavHistory(start, 72, 12.0) // ends 2025-01-01 (stale sibling)
+        val regular = monthlyNavHistory(start, 84, 8.0) // ends 2026-01-01
+
+        val comparison = FinanceMath.calculateDirectRegularComparison(
+            directScheme = comparisonScheme(2, "Direct"),
+            directHistory = direct,
+            regularScheme = comparisonScheme(1, "Regular"),
+            regularHistory = regular,
+            isViewingDirect = true
+        )
+
+        val commonEnd = LocalDate.of(2025, 1, 1)
+        val alignedDirect = direct.filter { !it.date.isAfter(commonEnd) }
+        val alignedRegular = regular.filter { !it.date.isAfter(commonEnd) }
+        val directReturns = FinanceMath.calculateReturnsSummary(alignedDirect)
+        val regularReturns = FinanceMath.calculateReturnsSummary(alignedRegular)
+
+        assertEquals(
+            directReturns.oneYear!! - regularReturns.oneYear!!,
+            comparison.oneYearGapPct!!,
+            1e-9
+        )
+        assertEquals(
+            directReturns.threeYearsCagr!! - regularReturns.threeYearsCagr!!,
+            comparison.threeYearCagrGapPct!!,
+            1e-9
+        )
+        assertEquals(
+            directReturns.fiveYearsCagr!! - regularReturns.fiveYearsCagr!!,
+            comparison.fiveYearCagrGapPct!!,
+            1e-9
+        )
+
+        val start5Y = commonEnd.minusYears(5)
+        val directLumpsum = FinanceMath.simulateLumpsum(
+            2, "Direct", alignedDirect, 100_000.0, start5Y, commonEnd
+        )!!
+        val regularLumpsum = FinanceMath.simulateLumpsum(
+            1, "Regular", alignedRegular, 100_000.0, start5Y, commonEnd
+        )!!
+        val directSip = FinanceMath.simulateSip(
+            2, "Direct", alignedDirect, 10_000.0, start5Y, commonEnd
+        )!!
+        val regularSip = FinanceMath.simulateSip(
+            1, "Regular", alignedRegular, 10_000.0, start5Y, commonEnd
+        )!!
+
+        assertEquals(
+            directLumpsum.currentValue - regularLumpsum.currentValue,
+            comparison.fiveYearLumpsumExtraInr!!,
+            1e-6
+        )
+        assertEquals(
+            directSip.currentValue - regularSip.currentValue,
+            comparison.fiveYearSipExtraInr!!,
+            1e-6
+        )
+        assertEquals(directLumpsum.currentValue, comparison.fiveYearLumpsumDirectValue!!, 1e-6)
+        assertEquals(regularLumpsum.currentValue, comparison.fiveYearLumpsumRegularValue!!, 1e-6)
+        assertEquals(directSip.currentValue, comparison.fiveYearSipDirectValue!!, 1e-6)
+        assertEquals(regularSip.currentValue, comparison.fiveYearSipRegularValue!!, 1e-6)
+    }
+
+    @Test
+    fun directRegularComparisonHidesFiveYearImpactWhenOnePlanHasShortHistory() {
+        val direct = monthlyNavHistory(LocalDate.of(2019, 1, 1), 84, 12.0)
+        val regular = monthlyNavHistory(LocalDate.of(2022, 1, 1), 48, 8.0)
+
+        val comparison = FinanceMath.calculateDirectRegularComparison(
+            directScheme = comparisonScheme(2, "Direct"),
+            directHistory = direct,
+            regularScheme = comparisonScheme(1, "Regular"),
+            regularHistory = regular,
+            isViewingDirect = true
+        )
+
+        assertNull(comparison.fiveYearCagrGapPct)
+        assertNull(comparison.fiveYearLumpsumExtraInr)
+        assertNull(comparison.fiveYearSipExtraInr)
+        assertNull(comparison.fiveYearLumpsumDirectValue)
+        assertNull(comparison.fiveYearLumpsumRegularValue)
+        assertNull(comparison.fiveYearSipDirectValue)
+        assertNull(comparison.fiveYearSipRegularValue)
+
+        val commonStart = LocalDate.of(2022, 1, 1)
+        val alignedDirect = direct.filter { !it.date.isBefore(commonStart) }
+        val directReturns = FinanceMath.calculateReturnsSummary(alignedDirect)
+        val regularReturns = FinanceMath.calculateReturnsSummary(regular)
+        assertEquals(
+            directReturns.oneYear!! - regularReturns.oneYear!!,
+            comparison.oneYearGapPct!!,
+            1e-9
+        )
+        assertEquals(
+            directReturns.threeYearsCagr!! - regularReturns.threeYearsCagr!!,
+            comparison.threeYearCagrGapPct!!,
+            1e-9
+        )
+    }
+
+    @Test
+    fun directRegularComparisonRequiresFullFiveYearWindowNotJustTolerance() {
+        val direct = monthlyNavHistory(LocalDate.of(2019, 1, 1), 84, 12.0) // ends 2026-01-01
+        val regular = monthlyNavHistory(LocalDate.of(2021, 2, 1), 59, 8.0) // 4Y11M, within 45d of 5Y target
+
+        val comparison = FinanceMath.calculateDirectRegularComparison(
+            directScheme = comparisonScheme(2, "Direct"),
+            directHistory = direct,
+            regularScheme = comparisonScheme(1, "Regular"),
+            regularHistory = regular,
+            isViewingDirect = true
+        )
+
+        assertNull(comparison.fiveYearCagrGapPct)
+        assertNull(comparison.fiveYearLumpsumExtraInr)
+        assertNull(comparison.fiveYearSipExtraInr)
+        assertNull(comparison.fiveYearLumpsumDirectValue)
+        assertNull(comparison.fiveYearLumpsumRegularValue)
+        assertNull(comparison.fiveYearSipDirectValue)
+        assertNull(comparison.fiveYearSipRegularValue)
+    }
+
+    @Test
+    fun directRegularComparisonHidesFiveYearWhenSparseGapStraddlesStart() {
+        // Common end 2025-01-01 => start5Y is 2020-01-01. Both plans share the
+        // same dates, but NAVs are missing 2020-01-01..2020-08-01, so a 5Y
+        // backtest would really start 2020-09-01 (~4y4m) and must not be
+        // labeled "5Y actual".
+        val gapStart = LocalDate.of(2020, 1, 1)
+        val gapEnd = LocalDate.of(2020, 9, 1)
+        fun withGap(start: LocalDate, months: Int, annualReturnPercent: Double) =
+            monthlyNavHistory(start, months, annualReturnPercent)
+                .filter { it.date.isBefore(gapStart) || !it.date.isBefore(gapEnd) }
+        val direct = withGap(LocalDate.of(2019, 1, 1), 72, 12.0)
+        val regular = withGap(LocalDate.of(2019, 1, 1), 72, 8.0)
+
+        val comparison = FinanceMath.calculateDirectRegularComparison(
+            directScheme = comparisonScheme(2, "Direct"),
+            directHistory = direct,
+            regularScheme = comparisonScheme(1, "Regular"),
+            regularHistory = regular,
+            isViewingDirect = true
+        )
+
+        assertNull(comparison.fiveYearCagrGapPct)
+        assertNull(comparison.fiveYearLumpsumExtraInr)
+        assertNull(comparison.fiveYearSipExtraInr)
+        assertNull(comparison.fiveYearLumpsumDirectValue)
+        assertNull(comparison.fiveYearLumpsumRegularValue)
+        assertNull(comparison.fiveYearSipDirectValue)
+        assertNull(comparison.fiveYearSipRegularValue)
+        // The 3Y window is unaffected by the gap and stays aligned/comparable.
+        assertNotNull(comparison.threeYearCagrGapPct)
+    }
+
+    @Test
+    fun directRegularComparisonAllowsExactFiveYearBoundaryStart() {
+        // First common NAV lands exactly on start5Y (2021-01-01 for a
+        // 2026-01-01 common end): the full window exists, so 5Y metrics show.
+        val direct = monthlyNavHistory(LocalDate.of(2021, 1, 1), 60, 12.0)
+        val regular = monthlyNavHistory(LocalDate.of(2021, 1, 1), 60, 8.0)
+
+        val comparison = FinanceMath.calculateDirectRegularComparison(
+            directScheme = comparisonScheme(2, "Direct"),
+            directHistory = direct,
+            regularScheme = comparisonScheme(1, "Regular"),
+            regularHistory = regular,
+            isViewingDirect = true
+        )
+
+        assertNotNull(comparison.fiveYearCagrGapPct)
+        assertNotNull(comparison.fiveYearLumpsumExtraInr)
+        assertNotNull(comparison.fiveYearSipExtraInr)
+    }
+
+    @Test
+    fun directRegularComparisonAlignsSimulationStartsWithOffsetNavDates() {
+        // Direct has a NAV exactly on start5Y (2020-01-01); Regular's nearest
+        // NAV is offset to 2020-01-15. Pre-fix, the two simulations would
+        // start on different dates. Post-fix both run on the shared dates, so
+        // both start at the first common NAV on/after start5Y (2020-02-01).
+        val start = LocalDate.of(2019, 1, 1)
+        val direct = monthlyNavHistory(start, 72, 12.0)
+        val offsetDate = LocalDate.of(2020, 1, 15)
+        val regular = monthlyNavHistory(start, 72, 8.0).map { pt ->
+            if (pt.date == LocalDate.of(2020, 1, 1)) NavPoint(offsetDate, pt.nav) else pt
+        }
+
+        val comparison = FinanceMath.calculateDirectRegularComparison(
+            directScheme = comparisonScheme(2, "Direct"),
+            directHistory = direct,
+            regularScheme = comparisonScheme(1, "Regular"),
+            regularHistory = regular,
+            isViewingDirect = true
+        )
+
+        val commonDates = direct.map { it.date }.intersect(regular.map { it.date }.toSet())
+        val alignedDirect = direct.filter { it.date in commonDates }
+        val alignedRegular = regular.filter { it.date in commonDates }
+        val commonEnd = LocalDate.of(2025, 1, 1)
+        val start5Y = commonEnd.minusYears(5)
+        val directLumpsum = FinanceMath.simulateLumpsum(
+            2, "Direct", alignedDirect, 100_000.0, start5Y, commonEnd
+        )!!
+        val regularLumpsum = FinanceMath.simulateLumpsum(
+            1, "Regular", alignedRegular, 100_000.0, start5Y, commonEnd
+        )!!
+        val directSip = FinanceMath.simulateSip(
+            2, "Direct", alignedDirect, 10_000.0, start5Y, commonEnd
+        )!!
+        val regularSip = FinanceMath.simulateSip(
+            1, "Regular", alignedRegular, 10_000.0, start5Y, commonEnd
+        )!!
+
+        assertEquals(LocalDate.of(2020, 2, 1), directLumpsum.effectiveStartDate)
+        assertEquals(directLumpsum.effectiveStartDate, regularLumpsum.effectiveStartDate)
+        assertEquals(
+            directLumpsum.currentValue - regularLumpsum.currentValue,
+            comparison.fiveYearLumpsumExtraInr!!,
+            1e-6
+        )
+        assertEquals(
+            directSip.currentValue - regularSip.currentValue,
+            comparison.fiveYearSipExtraInr!!,
+            1e-6
+        )
+    }
+
+    @Test
+    fun directRegularComparisonReturnsNullGapsWhenPlansShareNoNavDates() {
+        // Disjoint NAV dates: nothing can be aligned, so every gap/simulation
+        // field is null while the schemes themselves are still returned.
+        val direct = monthlyNavHistory(LocalDate.of(2019, 1, 1), 72, 12.0)
+        val regular = monthlyNavHistory(LocalDate.of(2019, 1, 15), 72, 8.0)
+
+        val comparison = FinanceMath.calculateDirectRegularComparison(
+            directScheme = comparisonScheme(2, "Direct"),
+            directHistory = direct,
+            regularScheme = comparisonScheme(1, "Regular"),
+            regularHistory = regular,
+            isViewingDirect = false
+        )
+
+        assertEquals(2, comparison.directScheme.schemeCode)
+        assertEquals(1, comparison.regularScheme.schemeCode)
+        assertNull(comparison.oneYearGapPct)
+        assertNull(comparison.threeYearCagrGapPct)
+        assertNull(comparison.fiveYearCagrGapPct)
+        assertNull(comparison.fiveYearLumpsumExtraInr)
+        assertNull(comparison.fiveYearSipExtraInr)
+        assertNull(comparison.fiveYearLumpsumDirectValue)
+        assertNull(comparison.fiveYearLumpsumRegularValue)
+        assertNull(comparison.fiveYearSipDirectValue)
+        assertNull(comparison.fiveYearSipRegularValue)
     }
 }

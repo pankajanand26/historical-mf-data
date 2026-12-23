@@ -700,6 +700,32 @@ object FinanceMath {
         return Triple(rank, sortedDesc.size, topPct)
     }
 
+    /**
+     * Aligns both histories to the exact same NAV dates so returns and simulations
+     * measure the same period for Direct and Regular plans. Returns null when the
+     * plans do not share at least two NAV dates.
+     */
+    private fun alignHistoriesByDate(
+        directHistory: List<NavPoint>,
+        regularHistory: List<NavPoint>
+    ): Pair<List<NavPoint>, List<NavPoint>>? {
+        val directByDate = directHistory
+            .filter { it.nav > 0.0 }
+            .sortedBy { it.date }
+            .distinctBy { it.date }
+            .associateBy { it.date }
+        val regularByDate = regularHistory
+            .filter { it.nav > 0.0 }
+            .sortedBy { it.date }
+            .distinctBy { it.date }
+            .associateBy { it.date }
+        val commonDates = directByDate.keys.intersect(regularByDate.keys).sorted()
+        if (commonDates.size < 2) return null
+        val alignedDirect = commonDates.map { NavPoint(it, directByDate.getValue(it).nav) }
+        val alignedRegular = commonDates.map { NavPoint(it, regularByDate.getValue(it).nav) }
+        return alignedDirect to alignedRegular
+    }
+
     fun calculateDirectRegularComparison(
         directScheme: Scheme,
         directHistory: List<NavPoint>,
@@ -707,18 +733,53 @@ object FinanceMath {
         regularHistory: List<NavPoint>,
         isViewingDirect: Boolean
     ): DirectRegularComparison {
-        val dRet = calculateReturnsSummary(directHistory)
-        val rRet = calculateReturnsSummary(regularHistory)
+        val aligned = alignHistoriesByDate(directHistory, regularHistory)
+        if (aligned == null) {
+            return DirectRegularComparison(
+                directScheme = directScheme,
+                regularScheme = regularScheme,
+                isViewingDirect = isViewingDirect,
+                oneYearGapPct = null,
+                threeYearCagrGapPct = null,
+                fiveYearCagrGapPct = null,
+                fiveYearLumpsumExtraInr = null,
+                fiveYearSipExtraInr = null,
+                fiveYearLumpsumDirectValue = null,
+                fiveYearLumpsumRegularValue = null,
+                fiveYearSipDirectValue = null,
+                fiveYearSipRegularValue = null
+            )
+        }
+        val (alignedDirect, alignedRegular) = aligned
+        val dRet = calculateReturnsSummary(alignedDirect)
+        val rRet = calculateReturnsSummary(alignedRegular)
 
-        val endD = directHistory.lastOrNull()?.date
-        val endR = regularHistory.lastOrNull()?.date
-        val commonEnd = if (endD != null && endR != null) minOf(endD, endR) else LocalDate.now()
+        val commonEnd = alignedDirect.last().date
         val start5Y = commonEnd.minusYears(5)
+        // Both plans must actually cover the full 5Y window; otherwise a shorter
+        // backtest would be mislabeled as 5Y actual in the UI. The aligned lists
+        // share identical dates, so one check covers both plans. Besides the
+        // first NAV not starting after start5Y, the first NAV on/after start5Y
+        // (where the simulations actually begin) must sit within the period
+        // baseline tolerance — a sparse gap straddling start5Y would otherwise
+        // silently shrink the "5Y" backtest by months.
+        val firstOnOrAfter5Y = alignedDirect.firstOrNull { !it.date.isBefore(start5Y) }
+        val hasFullFiveYearWindow = !alignedDirect.first().date.isAfter(start5Y) &&
+            firstOnOrAfter5Y != null &&
+            ChronoUnit.DAYS.between(start5Y, firstOnOrAfter5Y.date) <= MAX_PERIOD_BASELINE_STALENESS_DAYS
 
-        val dLs = simulateLumpsum(directScheme.schemeCode, directScheme.schemeName, directHistory, 100_000.0, start5Y, commonEnd)
-        val rLs = simulateLumpsum(regularScheme.schemeCode, regularScheme.schemeName, regularHistory, 100_000.0, start5Y, commonEnd)
-        val dSip = simulateSip(directScheme.schemeCode, directScheme.schemeName, directHistory, 10_000.0, start5Y, commonEnd)
-        val rSip = simulateSip(regularScheme.schemeCode, regularScheme.schemeName, regularHistory, 10_000.0, start5Y, commonEnd)
+        val dLs = if (hasFullFiveYearWindow) {
+            simulateLumpsum(directScheme.schemeCode, directScheme.schemeName, alignedDirect, 100_000.0, start5Y, commonEnd)
+        } else null
+        val rLs = if (hasFullFiveYearWindow) {
+            simulateLumpsum(regularScheme.schemeCode, regularScheme.schemeName, alignedRegular, 100_000.0, start5Y, commonEnd)
+        } else null
+        val dSip = if (hasFullFiveYearWindow) {
+            simulateSip(directScheme.schemeCode, directScheme.schemeName, alignedDirect, 10_000.0, start5Y, commonEnd)
+        } else null
+        val rSip = if (hasFullFiveYearWindow) {
+            simulateSip(regularScheme.schemeCode, regularScheme.schemeName, alignedRegular, 10_000.0, start5Y, commonEnd)
+        } else null
 
         return DirectRegularComparison(
             directScheme = directScheme,
@@ -726,7 +787,9 @@ object FinanceMath {
             isViewingDirect = isViewingDirect,
             oneYearGapPct = if (dRet.oneYear != null && rRet.oneYear != null) dRet.oneYear - rRet.oneYear else null,
             threeYearCagrGapPct = if (dRet.threeYearsCagr != null && rRet.threeYearsCagr != null) dRet.threeYearsCagr - rRet.threeYearsCagr else null,
-            fiveYearCagrGapPct = if (dRet.fiveYearsCagr != null && rRet.fiveYearsCagr != null) dRet.fiveYearsCagr - rRet.fiveYearsCagr else null,
+            fiveYearCagrGapPct = if (hasFullFiveYearWindow && dRet.fiveYearsCagr != null && rRet.fiveYearsCagr != null) {
+                dRet.fiveYearsCagr - rRet.fiveYearsCagr
+            } else null,
             fiveYearLumpsumExtraInr = if (dLs != null && rLs != null) dLs.currentValue - rLs.currentValue else null,
             fiveYearSipExtraInr = if (dSip != null && rSip != null) dSip.currentValue - rSip.currentValue else null,
             fiveYearLumpsumDirectValue = dLs?.currentValue,
