@@ -1107,7 +1107,7 @@ private fun FreefincalCaptureCard(
 
             if (captureResult == null) {
                 Text(
-                    "Not enough overlapping monthly NAV data with this benchmark. Sync funds.db.tar.gz from GitHub Releases or choose another benchmark.",
+                    "Not enough overlapping monthly NAV data for the ${captureRange.label} period with this benchmark (the full selected period must be covered), or there are fewer than 3 common months. Try MAX or another benchmark, or sync funds.db.tar.gz from GitHub Releases.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1121,6 +1121,7 @@ private fun FreefincalCaptureCard(
                     val ucr = captureResult.upsideCaptureRatioPct
                     val dcr = captureResult.downsideCaptureRatioPct
                     val cr = captureResult.captureRatio
+                    val dcrNonPositive = dcr != null && dcr <= 0.0
                     CaptureKpiTile(
                         label = "Upside Cap",
                         value = ucr?.let { String.format("%.1f%%", it) } ?: "—",
@@ -1145,11 +1146,14 @@ private fun FreefincalCaptureCard(
                     )
                     CaptureKpiTile(
                         label = "Capture Ratio",
-                        value = cr?.let { String.format("%.2f", it) } ?: "—",
-                        hint = "UCR / DCR",
+                        value = when {
+                            dcrNonPositive -> "N/M"
+                            cr != null -> String.format("%.2f", cr)
+                            else -> "—"
+                        },
+                        hint = if (dcrNonPositive) "DCR ≤ 0" else "UCR / DCR",
                         valueColor = when {
-                            cr == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                            dcr != null && dcr < 0.0 -> gainColor()
+                            dcrNonPositive || cr == null -> MaterialTheme.colorScheme.onSurfaceVariant
                             cr >= 1.0 -> gainColor()
                             else -> lossColor()
                         },
@@ -1257,7 +1261,7 @@ private fun FreefincalCaptureCard(
             }
 
             Text(
-                "Uses exact freefincal monthly CAGR methodology: Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100; DCR = Fund/Bench × 100; Capture Ratio = UCR/DCR. Index-fund NAVs proxy for TRI (AMFI data only).",
+                "Uses exact freefincal monthly CAGR methodology: consecutive aligned months; Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100; DCR = Fund/Bench × 100; Capture Ratio = UCR/DCR (N/M when DCR ≤ 0). Index-fund NAVs proxy for TRI (AMFI data only).",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

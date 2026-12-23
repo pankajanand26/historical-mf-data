@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.6.3
+          TAG: android-v1.6.4
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.6.3" \
-              --notes "Fixes SIP backtests so installments no longer use look-ahead or first-NAV-of-month NAVs or get silently skipped on sparse history: schedule starts at the first available NAV on/after the requested start date, uses the next NAV only within a 5-day holiday tolerance otherwise the most recent prior NAV, and returns an explicit insufficient-data outcome with clearer calculator/compare messaging. Adds regression tests for tolerance boundaries, monthly seed-style dates, end-of-month anchoring, effective start dates, and sparse histories. Includes prior risk-ratio history requirements and ATH-baseline drawdown fixes. Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
+              --title "MF Explorer Android v1.6.4" \
+              --notes "Corrects freefincal capture methodology edge cases (#9): only consecutive calendar months are compounded as monthly returns (a 2-month gap is no longer annualised as one month), capture and 90-day Ulcer Score now return no-data instead of silently falling back to full history when the selected period (e.g. 1Y) is not fully covered by overlapping fund/benchmark history, Ulcer Index includes the baseline month-end of the aligned period, and Capture Ratio shows N/M when downside capture is <= 0% (fund gained in benchmark down-months) instead of a misleading negative ratio. Adds regression tests for missing months, short/sparse overlap, baseline-month Ulcer Index, negative downside capture, and exact-period happy paths. Also includes the shared period-return baseline staleness guard (#5) and Direct/Regular common-period alignment (#6). Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
           fi

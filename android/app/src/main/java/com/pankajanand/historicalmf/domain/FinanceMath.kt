@@ -1,6 +1,7 @@
 package com.pankajanand.historicalmf.domain
 
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlin.math.ln
@@ -310,59 +311,102 @@ object FinanceMath {
         return sqrt(meanSq)
     }
 
+    private data class AlignedMonthlyReturn(
+        val fundReturn: Double,
+        val benchmarkReturn: Double
+    )
+
+    private data class AlignedMonthlyReturns(
+        val returns: List<AlignedMonthlyReturn>,
+        val fundStartDate: LocalDate,
+        val fundEndDate: LocalDate,
+        val benchStartDate: LocalDate,
+        val benchEndDate: LocalDate
+    )
+
+    private fun lastNavByYearMonth(raw: List<NavPoint>): Map<YearMonth, NavPoint> =
+        raw.filter { it.nav > 0.0 }.sortedBy { it.date }
+            .groupBy { YearMonth.from(it.date) }
+            .mapValues { it.value.last() }
+
+    /**
+     * Returns the shared calendar months within the requested window, or null when the
+     * window is not actually covered by the common history (so callers never silently
+     * fall back to a longer period under a shorter label).
+     */
+    private fun filterCommonMonthsForPeriod(
+        commonMonths: List<YearMonth>,
+        periodMonths: Long?
+    ): List<YearMonth>? {
+        if (commonMonths.size < 3) return null
+        if (periodMonths == null) return commonMonths
+        val cutoff = commonMonths.last().minusMonths(periodMonths)
+        val filtered = commonMonths.filter { !it.isBefore(cutoff) }
+        if (filtered.size < 3 || filtered.first() != cutoff) return null
+        return filtered
+    }
+
     /**
      * Builds aligned month-end (month -> last available NAV) maps for both series and returns
-     * ordered monthly simple return pairs: (endDate, fundMonthlyReturn, benchMonthlyReturn).
+     * ordered monthly simple return pairs. Only consecutive calendar months are paired; a
+     * multi-month gap is skipped because [compoundedCagrPct] annualizes each observation as
+     * exactly one month. Returns null when the requested window is not covered.
      */
     private fun computeAlignedMonthlyReturns(
         fundHistory: List<NavPoint>,
         benchHistory: List<NavPoint>,
         periodMonths: Long? = null
-    ): List<Triple<LocalDate, Double, Double>> {
-        val fByYm = fundHistory.filter { it.nav > 0.0 }.sortedBy { it.date }
-            .groupBy { java.time.YearMonth.from(it.date) }
-            .mapValues { it.value.last() }
-        val bByYm = benchHistory.filter { it.nav > 0.0 }.sortedBy { it.date }
-            .groupBy { java.time.YearMonth.from(it.date) }
-            .mapValues { it.value.last() }
+    ): AlignedMonthlyReturns? {
+        val fByYm = lastNavByYearMonth(fundHistory)
+        val bByYm = lastNavByYearMonth(benchHistory)
 
         val commonMonths = fByYm.keys.intersect(bByYm.keys).sorted()
-        if (commonMonths.size < 3) return emptyList()
+        val filteredMonths = filterCommonMonthsForPeriod(commonMonths, periodMonths) ?: return null
 
-        val filteredMonths = if (periodMonths != null) {
-            val cutoff = commonMonths.last().minusMonths(periodMonths)
-            val sub = commonMonths.filter { !it.isBefore(cutoff) }
-            if (sub.size >= 3) sub else commonMonths
-        } else commonMonths
-
-        val returns = ArrayList<Triple<LocalDate, Double, Double>>(filteredMonths.size - 1)
+        val returns = ArrayList<AlignedMonthlyReturn>(filteredMonths.size - 1)
+        var fundStartDate: LocalDate? = null
+        var benchStartDate: LocalDate? = null
+        var fundEndDate: LocalDate? = null
+        var benchEndDate: LocalDate? = null
         for (i in 1 until filteredMonths.size) {
             val prevYm = filteredMonths[i - 1]
             val currYm = filteredMonths[i]
-            // Only pair consecutive or near-consecutive months (skip huge data gaps > 2 months)
-            val gapMonths = ChronoUnit.MONTHS.between(prevYm, currYm)
-            if (gapMonths !in 1..2) continue
-            val fPrev = fByYm[prevYm]!!.nav
-            val fCurr = fByYm[currYm]!!.nav
-            val bPrev = bByYm[prevYm]!!.nav
-            val bCurr = bByYm[currYm]!!.nav
-            if (fPrev <= 0.0 || bPrev <= 0.0) continue
-            val rf = (fCurr - fPrev) / fPrev
-            val rb = (bCurr - bPrev) / bPrev
-            returns.add(Triple(fByYm[currYm]!!.date, rf, rb))
+            // Only pair consecutive months; a 2-month return is not a monthly return.
+            if (ChronoUnit.MONTHS.between(prevYm, currYm) != 1L) continue
+            val fPrev = fByYm.getValue(prevYm)
+            val fCurr = fByYm.getValue(currYm)
+            val bPrev = bByYm.getValue(prevYm)
+            val bCurr = bByYm.getValue(currYm)
+            if (fPrev.nav <= 0.0 || bPrev.nav <= 0.0) continue
+            val rf = (fCurr.nav - fPrev.nav) / fPrev.nav
+            val rb = (bCurr.nav - bPrev.nav) / bPrev.nav
+            if (fundStartDate == null) {
+                fundStartDate = fPrev.date
+                benchStartDate = bPrev.date
+            }
+            fundEndDate = fCurr.date
+            benchEndDate = bCurr.date
+            returns.add(AlignedMonthlyReturn(rf, rb))
         }
-        return returns
+        return AlignedMonthlyReturns(
+            returns = returns,
+            fundStartDate = fundStartDate ?: return null,
+            fundEndDate = fundEndDate ?: return null,
+            benchStartDate = benchStartDate ?: return null,
+            benchEndDate = benchEndDate ?: return null
+        )
     }
 
     /**
      * Freefincal EXACT methodology (https://freefincal.com/mutual-fund-downside-protection-calculator/):
-     * - Uses monthly returns aligned between fund and benchmark.
+     * - Uses consecutive aligned monthly returns between fund and benchmark.
      * - Up-months: benchmark return >= 0. Down-months: benchmark return < 0.
      * - Upside CAGR = (product(1 + r_i) for up-months)^(12 / N_up) - 1.
      * - Downside CAGR = (product(1 + r_i) for down-months)^(12 / N_down) - 1.
      * - Upside Capture Ratio (%) = (Fund Upside CAGR / Bench Upside CAGR) * 100.
      * - Downside Capture Ratio (%) = (Fund Downside CAGR / Bench Downside CAGR) * 100.
-     * - Capture Ratio = Upside Capture Ratio / Downside Capture Ratio.
+     * - Capture Ratio = Upside Capture Ratio / Downside Capture Ratio, or null when
+     *   Downside Capture Ratio <= 0 (freefincal notes negative DCR is not comparable).
      */
     fun calculateFreefincalCapture(
         fundCode: Int,
@@ -374,11 +418,13 @@ object FinanceMath {
         periodLabel: String,
         periodMonths: Long? = null
     ): FreefincalCaptureResult? {
-        val monthly = computeAlignedMonthlyReturns(fundHistory, benchmarkHistory, periodMonths)
+        val aligned = computeAlignedMonthlyReturns(fundHistory, benchmarkHistory, periodMonths)
+            ?: return null
+        val monthly = aligned.returns
         if (monthly.size < 2) return null
 
-        val upMonths = monthly.filter { it.third >= 0.0 }
-        val downMonths = monthly.filter { it.third < 0.0 }
+        val upMonths = monthly.filter { it.benchmarkReturn >= 0.0 }
+        val downMonths = monthly.filter { it.benchmarkReturn < 0.0 }
 
         fun compoundedCagrPct(rets: List<Double>): Double? {
             if (rets.isEmpty()) return null
@@ -392,10 +438,10 @@ object FinanceMath {
             return cagr * 100.0
         }
 
-        val fundUpCagr = compoundedCagrPct(upMonths.map { it.second })
-        val benchUpCagr = compoundedCagrPct(upMonths.map { it.third })
-        val fundDownCagr = compoundedCagrPct(downMonths.map { it.second })
-        val benchDownCagr = compoundedCagrPct(downMonths.map { it.third })
+        val fundUpCagr = compoundedCagrPct(upMonths.map { it.fundReturn })
+        val benchUpCagr = compoundedCagrPct(upMonths.map { it.benchmarkReturn })
+        val fundDownCagr = compoundedCagrPct(downMonths.map { it.fundReturn })
+        val benchDownCagr = compoundedCagrPct(downMonths.map { it.benchmarkReturn })
 
         val ucr = if (fundUpCagr != null && benchUpCagr != null && abs(benchUpCagr) > 1e-6) {
             (fundUpCagr / benchUpCagr) * 100.0
@@ -403,14 +449,16 @@ object FinanceMath {
         val dcr = if (fundDownCagr != null && benchDownCagr != null && abs(benchDownCagr) > 1e-6) {
             (fundDownCagr / benchDownCagr) * 100.0
         } else null
-        val captureRatio = if (ucr != null && dcr != null && abs(dcr) > 1e-6) {
+        val captureRatio = if (ucr != null && dcr != null && dcr > 1e-6) {
             ucr / dcr
         } else null
 
-        val startDate = monthly.first().first
-        val endDate = monthly.last().first
-        val fSub = fundHistory.filter { !it.date.isBefore(startDate) && !it.date.isAfter(endDate) }
-        val bSub = benchmarkHistory.filter { !it.date.isBefore(startDate) && !it.date.isAfter(endDate) }
+        val fSub = fundHistory.filter {
+            !it.date.isBefore(aligned.fundStartDate) && !it.date.isAfter(aligned.fundEndDate)
+        }
+        val bSub = benchmarkHistory.filter {
+            !it.date.isBefore(aligned.benchStartDate) && !it.date.isAfter(aligned.benchEndDate)
+        }
 
         return FreefincalCaptureResult(
             fundCode = fundCode,
@@ -418,8 +466,8 @@ object FinanceMath {
             benchmarkCode = benchmarkCode,
             benchmarkName = benchmarkName,
             periodLabel = periodLabel,
-            startDate = startDate,
-            endDate = endDate,
+            startDate = aligned.fundStartDate,
+            endDate = aligned.fundEndDate,
             totalMonths = monthly.size,
             upMonths = upMonths.size,
             downMonths = downMonths.size,
@@ -524,14 +572,16 @@ object FinanceMath {
 
         val fMap = rolling90dByMonth(fundHistory)
         val bMap = rolling90dByMonth(benchmarkHistory)
-        val common = fMap.keys.intersect(bMap.keys).sorted()
-        if (common.size < 3) return null
-
-        val filtered = if (periodMonths != null) {
-            val cutoff = common.last().minusMonths(periodMonths)
-            val sub = common.filter { !it.isBefore(cutoff) }
-            if (sub.size >= 3) sub else common
-        } else common
+        val rawCommonMonths = lastNavByYearMonth(fundHistory).keys
+            .intersect(lastNavByYearMonth(benchmarkHistory).keys)
+            .sorted()
+        val requestedRawMonths = filterCommonMonthsForPeriod(rawCommonMonths, periodMonths)
+            ?: return null
+        val requestedSet = requestedRawMonths.toSet()
+        val filtered = fMap.keys.intersect(bMap.keys)
+            .filter { it in requestedSet }
+            .sorted()
+        if (filtered.size < 3) return null
 
         var beatCount = 0
         var comparableCount = 0

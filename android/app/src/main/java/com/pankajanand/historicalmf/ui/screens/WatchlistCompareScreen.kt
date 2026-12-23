@@ -860,7 +860,7 @@ private fun FreefincalCaptureCompareCard(
 
             if (results.isEmpty() || results.all { it.capture == null }) {
                 Text(
-                    "Need overlapping monthly NAV history with the selected benchmark. Sync funds.db.tar.gz from GitHub Releases or pick funds marked with history.",
+                    "Not enough overlapping monthly NAV data for the ${captureRange.label} period with the selected benchmark (the full selected period must be covered), or too few funds have history. Try MAX, sync funds.db.tar.gz from GitHub Releases, or pick funds marked with history.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -884,7 +884,21 @@ private fun FreefincalCaptureCompareCard(
                     HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     CompareRow("Upside Cap %", results.map { it.capture?.upsideCaptureRatioPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
                     CompareRow("Downside Cap %", results.map { it.capture?.downsideCaptureRatioPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
-                    CompareRow("Capture Ratio", results.map { it.capture?.captureRatio?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                    CompareRow(
+                        "Capture Ratio",
+                        results.map { r ->
+                            val c = r.capture
+                            val dcr = c?.downsideCaptureRatioPct
+                            when {
+                                c == null -> "—"
+                                dcr != null && dcr <= 0.0 -> "N/M"
+                                c.captureRatio != null -> String.format("%.2f", c.captureRatio)
+                                else -> "—"
+                            }
+                        },
+                        labelW,
+                        colW
+                    )
                     CompareRow("90d Ulcer Score", results.map { it.ulcerScore?.ulcerScorePct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
                     CompareRow("Up / Down Mo", results.map { it.capture?.let { c -> "${c.upMonths} / ${c.downMonths}" } ?: "—" }, labelW, colW)
                     ComparePctRow("Fund Up CAGR", results.map { it.capture?.fundUpsideCagrPct }, labelW, colW)
@@ -903,7 +917,7 @@ private fun FreefincalCaptureCompareCard(
             }
 
             Text(
-                "Exact freefincal monthly CAGR methodology: Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100, DCR = Fund/Bench × 100, Capture Ratio = UCR/DCR. Index-fund NAVs proxy for TRI (AMFI data only).",
+                "Exact freefincal monthly CAGR methodology: consecutive aligned months; Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100, DCR = Fund/Bench × 100, Capture Ratio = UCR/DCR (N/M when DCR ≤ 0). Index-fund NAVs proxy for TRI (AMFI data only).",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -1306,4 +1306,201 @@ class FinanceMathTest {
         assertNull(comparison.fiveYearSipDirectValue)
         assertNull(comparison.fiveYearSipRegularValue)
     }
+
+    @Test
+    fun freefincalCaptureSkipsTwoMonthGapAsOneMonthlyReturn() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0), // +10% in 1 month
+            NavPoint(LocalDate.of(2024, 4, 30), 132.0), // +20% over 2 months (March missing)
+            NavPoint(LocalDate.of(2024, 5, 31), 145.2)  // +10% in 1 month
+        )
+
+        val cap = FinanceMath.calculateFreefincalCapture(
+            1, "Gap Fund", history,
+            2, "Gap Bench", history,
+            "MAX", null
+        )
+
+        assertNotNull(cap)
+        assertEquals(2, cap!!.totalMonths)
+        assertEquals(2, cap.upMonths)
+        assertEquals(0, cap.downMonths)
+        // Only the two genuine one-month +10% returns compound: 1.1^12 - 1 = 213.8428%.
+        assertEquals(213.8428376721, cap.fundUpsideCagrPct!!, 1e-4)
+    }
+
+    @Test
+    fun freefincalCaptureReturnsNullWhenRequestedPeriodExceedsHistory() {
+        val start = LocalDate.of(2024, 1, 31)
+        val history = (0 until 6).map { m ->
+            NavPoint(start.plusMonths(m.toLong()), 100.0 + m * 2.0)
+        }
+
+        val cap = FinanceMath.calculateFreefincalCapture(
+            1, "Short Fund", history,
+            2, "Short Bench", history,
+            "1Y", 12
+        )
+
+        assertNull(cap)
+    }
+
+    @Test
+    fun freefincalCaptureDoesNotFallBackToFullHistoryForShortRecentOverlap() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2023, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2023, 2, 28), 102.0),
+            NavPoint(LocalDate.of(2025, 1, 31), 104.0),
+            NavPoint(LocalDate.of(2025, 2, 28), 106.0)
+        )
+
+        val cap = FinanceMath.calculateFreefincalCapture(
+            1, "Sparse Fund", history,
+            2, "Sparse Bench", history,
+            "1Y", 12
+        )
+
+        assertNull(cap)
+    }
+
+    @Test
+    fun freefincalUlcerScoreDoesNotFallBackToFullHistoryForShortRecentOverlap() {
+        val dates = listOf(
+            LocalDate.of(2023, 1, 31),
+            LocalDate.of(2023, 2, 28),
+            LocalDate.of(2023, 3, 31),
+            LocalDate.of(2023, 4, 30),
+            LocalDate.of(2025, 1, 31),
+            LocalDate.of(2025, 2, 28)
+        )
+        val fund = dates.mapIndexed { i, date -> NavPoint(date, 100.0 + i) }
+        val bench = dates.mapIndexed { i, date ->
+            NavPoint(date, if (i % 2 == 0) 100.0 + i else 90.0 + i)
+        }
+
+        val score = FinanceMath.calculateFreefincalUlcerScore(
+            fund,
+            bench,
+            periodMonths = 12
+        )
+
+        assertNull(score)
+    }
+
+    @Test
+    fun freefincalCaptureUlcerIndexIncludesBaselineMonth() {
+        val dates = listOf(
+            LocalDate.of(2024, 1, 31),
+            LocalDate.of(2024, 2, 29),
+            LocalDate.of(2024, 3, 31),
+            LocalDate.of(2024, 4, 30),
+            LocalDate.of(2024, 5, 31),
+            LocalDate.of(2024, 6, 30)
+        )
+        val fundNavs = listOf(100.0, 120.0, 90.0, 108.0, 125.0, 130.0)
+        val benchNavs = listOf(100.0, 110.0, 99.0, 104.0, 108.0, 110.0)
+        val fund = dates.zip(fundNavs) { date, nav -> NavPoint(date, nav) }
+        val bench = dates.zip(benchNavs) { date, nav -> NavPoint(date, nav) }
+
+        val cap = FinanceMath.calculateFreefincalCapture(
+            1, "Baseline Fund", fund,
+            2, "Baseline Bench", bench,
+            "MAX", null
+        )
+
+        assertNotNull(cap)
+        assertEquals(dates.first(), cap!!.startDate)
+        // Drawdowns from baseline: 0, 0, -25%, -10%, 0, 0 -> sqrt(725 / 6) = 10.9932.
+        assertEquals(kotlin.math.sqrt(725.0 / 6.0), cap.fundUlcerIndex!!, 1e-4)
+    }
+
+    @Test
+    fun freefincalCaptureRatioIsNullWhenDownsideCaptureIsNegative() {
+        val start = LocalDate.of(2024, 1, 31)
+        val benchRets = listOf(0.10, -0.10, 0.10, -0.10)
+        val fundRets = listOf(0.12, 0.05, 0.12, 0.05)
+
+        fun series(rets: List<Double>): List<NavPoint> {
+            val out = mutableListOf(NavPoint(start, 100.0))
+            var nav = 100.0
+            rets.forEachIndexed { i, r ->
+                nav *= (1.0 + r)
+                out.add(NavPoint(start.plusMonths((i + 1).toLong()), nav))
+            }
+            return out
+        }
+
+        val cap = FinanceMath.calculateFreefincalCapture(
+            1, "Hedge Fund", series(fundRets),
+            2, "Falling Bench", series(benchRets),
+            "MAX", null
+        )
+
+        assertNotNull(cap)
+        assertTrue(cap!!.downsideCaptureRatioPct!! < 0.0)
+        assertTrue(cap.fundDownsideCagrPct!! > 0.0)
+        assertNull(cap.captureRatio)
+    }
+
+    @Test
+    fun freefincalCaptureUsesExactRequestedPeriodWhenCovered() {
+        // 14 month-end points (Jan 2024..Feb 2025); a 1Y request must use the
+        // last 13 points = 12 returns, starting at the Feb 2024 cutoff month,
+        // not the full 14-point history. Identical alternating series -> 6 up /
+        // 6 down returns, UCR/DCR 100%, CR 1.
+        val start = LocalDate.of(2024, 1, 31)
+        val history = (0 until 14).map { m ->
+            NavPoint(start.plusMonths(m.toLong()), if (m % 2 == 1) 102.0 else 100.0)
+        }
+
+        val cap = FinanceMath.calculateFreefincalCapture(
+            1, "Covered Fund", history,
+            2, "Covered Bench", history,
+            "1Y", 12
+        )
+
+        assertNotNull(cap)
+        assertEquals(12, cap!!.totalMonths)
+        assertEquals(6, cap.upMonths)
+        assertEquals(6, cap.downMonths)
+        assertEquals(LocalDate.of(2024, 2, 29), cap.startDate)
+        assertEquals(LocalDate.of(2025, 2, 28), cap.endDate)
+        assertEquals(100.0, cap.upsideCaptureRatioPct!!, 1e-4)
+        assertEquals(1.0, cap.captureRatio!!, 1e-4)
+    }
+
+    @Test
+    fun freefincalCaptureReturnsNullWhenHistoryIsOneMonthShortOfPeriod() {
+        // 12 month-end points = 11 returns; 1Y needs 12 returns (13 points).
+        val start = LocalDate.of(2024, 1, 31)
+        val history = (0 until 12).map { m ->
+            NavPoint(start.plusMonths(m.toLong()), 100.0 + m * 2.0)
+        }
+
+        val cap = FinanceMath.calculateFreefincalCapture(
+            1, "Near Miss Fund", history,
+            2, "Near Miss Bench", history,
+            "1Y", 12
+        )
+
+        assertNull(cap)
+    }
+
+    @Test
+    fun freefincalUlcerScoreUsesExactRequestedPeriodWhenCovered() {
+        val start = LocalDate.of(2023, 1, 1)
+        val smoothFund = (0..18).map { m -> NavPoint(start.plusMonths(m.toLong()), 100.0 + m * 1.5) }
+        val wildBench = (0..18).map { m -> NavPoint(start.plusMonths(m.toLong()), if (m % 2 == 0) 100.0 else 80.0) }
+
+        val us = FinanceMath.calculateFreefincalUlcerScore(
+            smoothFund,
+            wildBench,
+            periodMonths = 12
+        )
+
+        assertNotNull(us)
+        assertEquals(100.0, us!!.ulcerScorePct, 1e-4)
+        assertTrue(us.fundAvgUlcer90d < us.benchAvgUlcer90d)
+    }
 }

@@ -134,7 +134,7 @@ data class RiskMetrics(
  * Upside CAGR = (product(1 + r_i))^(12 / N_up) - 1; Downside CAGR similarly for N_down.
  * Upside Capture % = (Fund Upside CAGR / Bench Upside CAGR) * 100.
  * Downside Capture % = (Fund Downside CAGR / Bench Downside CAGR) * 100.
- * Capture Ratio = Upside Capture / Downside Capture.
+ * Capture Ratio = Upside Capture / Downside Capture; null when Downside Capture <= 0.
  */
 data class FreefincalCaptureResult(
     val fundCode: Int,
