@@ -226,6 +226,121 @@ class FinanceMathTest {
     }
 
     @Test
+    fun athBaselineRiskMetricsStayConsistentForSubWindow() {
+        val sub = listOf(
+            NavPoint(LocalDate.of(2023, 6, 1), 90.0),
+            NavPoint(LocalDate.of(2023, 9, 1), 120.0)
+        )
+        val peakDate = LocalDate.of(2023, 3, 1)
+
+        // Range-only metrics see no drawdown inside the sub-window
+        val rangeOnly = FinanceMath.calculateRiskMetrics(sub)
+        assertEquals(0.0, rangeOnly.maxDrawdown!!, 1e-6)
+        assertEquals(0.0, rangeOnly.ulcerIndex!!, 1e-6)
+        assertNull(rangeOnly.maxDrawdownPeakDate)
+        assertNull(rangeOnly.maxDrawdownTroughDate)
+
+        // ATH-baseline metrics: drawdown, dates, durations and Ulcer Index all refer to the same series
+        val athOngoing = FinanceMath.calculateRiskMetrics(
+            sub,
+            baselinePeak = 150.0,
+            baselinePeakDate = peakDate
+        )
+        assertEquals(-40.0, athOngoing.maxDrawdown!!, 1e-6)
+        assertEquals(peakDate, athOngoing.maxDrawdownPeakDate)
+        assertEquals(LocalDate.of(2023, 6, 1), athOngoing.maxDrawdownTroughDate)
+        assertNull(athOngoing.maxDrawdownRecoveryDate)
+        assertTrue(!athOngoing.isDrawdownRecovered)
+        assertEquals(92L, athOngoing.peakToTroughDays)
+        assertEquals(92L, athOngoing.troughToRecoveryDays)
+        assertEquals(184L, athOngoing.recoveryDays)
+        assertEquals(kotlin.math.sqrt(1000.0), athOngoing.ulcerIndex!!, 1e-6)
+        assertNull(athOngoing.calmarRatio)
+        assertEquals(
+            FinanceMath.calculateUlcerIndex(sub, baselinePeak = 150.0)!!,
+            athOngoing.ulcerIndex!!,
+            1e-6
+        )
+        assertEquals(
+            FinanceMath.calculateDrawdownSeries(sub, baselinePeak = 150.0).minOf { it.drawdownPercent },
+            athOngoing.maxDrawdown!!,
+            1e-6
+        )
+
+        // Once NAV recovers past the ATH baseline, recovery dates/durations stay consistent
+        val recoveredSub = sub + NavPoint(LocalDate.of(2023, 12, 1), 160.0)
+        val athRecovered = FinanceMath.calculateRiskMetrics(
+            recoveredSub,
+            baselinePeak = 150.0,
+            baselinePeakDate = peakDate
+        )
+        assertEquals(-40.0, athRecovered.maxDrawdown!!, 1e-6)
+        assertEquals(peakDate, athRecovered.maxDrawdownPeakDate)
+        assertEquals(LocalDate.of(2023, 6, 1), athRecovered.maxDrawdownTroughDate)
+        assertEquals(LocalDate.of(2023, 12, 1), athRecovered.maxDrawdownRecoveryDate)
+        assertTrue(athRecovered.isDrawdownRecovered)
+        assertEquals(92L, athRecovered.peakToTroughDays)
+        assertEquals(183L, athRecovered.troughToRecoveryDays)
+        assertEquals(275L, athRecovered.recoveryDays)
+        assertEquals(kotlin.math.sqrt(2000.0 / 3.0), athRecovered.ulcerIndex!!, 1e-6)
+        assertNull(athRecovered.calmarRatio)
+        assertEquals(
+            FinanceMath.calculateDrawdownSeries(recoveredSub, baselinePeak = 150.0).minOf { it.drawdownPercent },
+            athRecovered.maxDrawdown!!,
+            1e-6
+        )
+
+        // An in-window peak can produce a deeper drawdown than the baseline; recovery must use that new peak
+        val mixed = listOf(
+            NavPoint(LocalDate.of(2023, 6, 1), 140.0), // -6.67% from baseline 150
+            NavPoint(LocalDate.of(2023, 8, 1), 180.0), // new peak inside window
+            NavPoint(LocalDate.of(2023, 9, 1), 108.0), // -40% from new peak 180
+            NavPoint(LocalDate.of(2023, 10, 1), 160.0), // above baseline 150, still below new peak 180
+            NavPoint(LocalDate.of(2023, 12, 1), 190.0) // recovered against new peak
+        )
+        val athMixed = FinanceMath.calculateRiskMetrics(
+            mixed,
+            baselinePeak = 150.0,
+            baselinePeakDate = peakDate
+        )
+        assertEquals(-40.0, athMixed.maxDrawdown!!, 1e-6)
+        assertEquals(LocalDate.of(2023, 8, 1), athMixed.maxDrawdownPeakDate)
+        assertEquals(LocalDate.of(2023, 9, 1), athMixed.maxDrawdownTroughDate)
+        assertEquals(LocalDate.of(2023, 12, 1), athMixed.maxDrawdownRecoveryDate)
+        assertTrue(athMixed.isDrawdownRecovered)
+        assertEquals(31L, athMixed.peakToTroughDays)
+        assertEquals(91L, athMixed.troughToRecoveryDays)
+        assertEquals(122L, athMixed.recoveryDays)
+        assertNull(athMixed.calmarRatio)
+        assertEquals(
+            FinanceMath.calculateDrawdownSeries(mixed, baselinePeak = 150.0).minOf { it.drawdownPercent },
+            athMixed.maxDrawdown!!,
+            1e-6
+        )
+        assertEquals(
+            FinanceMath.calculateUlcerIndex(mixed, baselinePeak = 150.0)!!,
+            athMixed.ulcerIndex!!,
+            1e-6
+        )
+
+        // A baseline at or below the first window NAV is a no-op
+        val ignoredBaseline = FinanceMath.calculateRiskMetrics(
+            sub,
+            baselinePeak = 50.0,
+            baselinePeakDate = peakDate
+        )
+        assertEquals(rangeOnly.maxDrawdown!!, ignoredBaseline.maxDrawdown!!, 1e-6)
+        assertEquals(rangeOnly.ulcerIndex!!, ignoredBaseline.ulcerIndex!!, 1e-6)
+        assertNull(ignoredBaseline.maxDrawdownTroughDate)
+
+        // Baseline peak without an explicit date still falls back safely to the window start
+        val athNoDate = FinanceMath.calculateRiskMetrics(sub, baselinePeak = 150.0)
+        assertEquals(-40.0, athNoDate.maxDrawdown!!, 1e-6)
+        assertEquals(LocalDate.of(2023, 6, 1), athNoDate.maxDrawdownPeakDate)
+        assertEquals(LocalDate.of(2023, 6, 1), athNoDate.maxDrawdownTroughDate)
+    }
+
+    @Test
     fun freefincalCaptureAndConsistencyIdenticalAndOutperforming() {
         // Build 18 months with alternating up and down benchmark months
         val benchRets = listOf(0.04, -0.02, 0.03, -0.04, 0.05, -0.01, 0.02, -0.03, 0.06, -0.02, 0.04, -0.05, 0.03, -0.02, 0.05, -0.01, 0.03, -0.02)

@@ -163,14 +163,23 @@ fun SchemeDetailScreen(
     val ddPoints = remember(fullHistory, drawdownRange) {
         FinanceMath.filterByRange(fullHistory, drawdownRange)
     }
-    val drawdownSeries = remember(fullHistory, ddPoints, ddFromAth) {
-        val basePeak = if (ddFromAth && ddPoints.isNotEmpty()) {
-            fullHistory.filter { it.date.isBefore(ddPoints.first().date) && it.nav > 0.0 }.maxOfOrNull { it.nav }
+    val ddBaselinePeakPoint = remember(fullHistory, ddPoints, ddFromAth) {
+        if (ddFromAth && ddPoints.isNotEmpty()) {
+            fullHistory
+                .filter { it.date.isBefore(ddPoints.first().date) && it.nav > 0.0 }
+                .maxByOrNull { it.nav }
         } else null
-        FinanceMath.calculateDrawdownSeries(ddPoints, baselinePeak = basePeak)
     }
-    val ddRiskMetrics = remember(ddPoints, riskFreeRate) {
-        FinanceMath.calculateRiskMetrics(ddPoints, riskFreeRate)
+    val drawdownSeries = remember(ddPoints, ddBaselinePeakPoint) {
+        FinanceMath.calculateDrawdownSeries(ddPoints, baselinePeak = ddBaselinePeakPoint?.nav)
+    }
+    val ddRiskMetrics = remember(ddPoints, ddBaselinePeakPoint, riskFreeRate) {
+        FinanceMath.calculateRiskMetrics(
+            ddPoints,
+            riskFreeRate,
+            baselinePeak = ddBaselinePeakPoint?.nav,
+            baselinePeakDate = ddBaselinePeakPoint?.date
+        )
     }
     val captureResult = remember(scheme, fullHistory, benchmarkScheme, benchmarkHistory, captureRange) {
         val s = scheme
@@ -597,21 +606,15 @@ fun SchemeDetailScreen(
                         if (drawdownSeries.size >= 2) {
                             DrawdownChart(points = drawdownSeries, onScrub = { scrubbedDd = it })
                         }
-                        val shownMaxDd = if (ddFromAth && drawdownSeries.isNotEmpty()) {
-                            drawdownSeries.minOf { it.drawdownPercent }
-                        } else ddRiskMetrics.maxDrawdown
-                        val shownUlcer = if (ddFromAth && drawdownSeries.size >= 2) {
-                            kotlin.math.sqrt(drawdownSeries.sumOf { it.drawdownPercent * it.drawdownPercent } / drawdownSeries.size.toDouble())
-                        } else ddRiskMetrics.ulcerIndex
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             InfoTile(
                                 "Max DD",
-                                shownMaxDd?.let { String.format("%.2f%%", it) } ?: "—",
+                                ddRiskMetrics.maxDrawdown?.let { String.format("%.2f%%", it) } ?: "—",
                                 Modifier.weight(1f)
                             )
                             InfoTile(
                                 "Ulcer Index",
-                                shownUlcer?.let { String.format("%.2f", it) } ?: "—",
+                                ddRiskMetrics.ulcerIndex?.let { String.format("%.2f", it) } ?: "—",
                                 Modifier.weight(1f)
                             )
                             InfoTile(

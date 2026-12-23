@@ -71,9 +71,23 @@ object FinanceMath {
         )
     }
 
+    /**
+     * Computes return and risk metrics for [rawPoints].
+     *
+     * When [baselinePeak] is positive and strictly greater than the first NAV in [rawPoints],
+     * drawdown fields (max drawdown, peak/trough/recovery dates and durations, Ulcer Index) are
+     * measured relative to that pre-window peak, matching [calculateDrawdownSeries]. If the
+     * baseline equals the first NAV, the in-window date wins (latest peak occurrence), and a
+     * baseline at or below the first NAV has no effect. [baselinePeakDate] supplies the peak date;
+     * when omitted it falls back to the first window date. Return-based ratios (Sharpe/Sortino)
+     * stay window-based, and Calmar is null when a baseline is applied because its numerator and
+     * denominator would otherwise use different bases.
+     */
     fun calculateRiskMetrics(
         rawPoints: List<NavPoint>,
-        riskFreeRatePercent: Double = 6.5
+        riskFreeRatePercent: Double = 6.5,
+        baselinePeak: Double? = null,
+        baselinePeakDate: LocalDate? = null
     ): RiskMetrics {
         val points = rawPoints
             .filter { it.nav > 0.0 }
@@ -81,15 +95,21 @@ object FinanceMath {
             .distinctBy { it.date }
         if (points.isEmpty()) return RiskMetrics()
 
+        val effectiveBaseline = baselinePeak?.takeIf { it > 0.0 }
+        val baselineApplied = effectiveBaseline != null && effectiveBaseline > points.first().nav
         var high = Double.MIN_VALUE
         var low = Double.MAX_VALUE
         var peakNav = points.first().nav
         var peakDate = points.first().date
+        if (baselineApplied) {
+            peakNav = effectiveBaseline!!
+            peakDate = baselinePeakDate ?: points.first().date
+        }
 
         var maxDrawdown = 0.0
-        var ddPeakDate = points.first().date
+        var ddPeakDate = peakDate
         var ddTroughDate = points.first().date
-        var ddPeakNav = points.first().nav
+        var ddPeakNav = peakNav
 
         for (p in points) {
             if (p.nav > high) high = p.nav
@@ -182,11 +202,11 @@ object FinanceMath {
             }
         }
 
-        if (annualizedReturn != null && abs(maxDrawdown) > 0.01) {
+        if (!baselineApplied && annualizedReturn != null && abs(maxDrawdown) > 0.01) {
             calmarRatio = annualizedReturn / abs(maxDrawdown)
         }
 
-        val ulcerIndex = calculateUlcerIndex(points)
+        val ulcerIndex = calculateUlcerIndex(points, baselinePeak = effectiveBaseline)
 
         return RiskMetrics(
             periodHigh = if (high == Double.MIN_VALUE) null else high,
@@ -211,9 +231,14 @@ object FinanceMath {
     /**
      * Peter Martin & Byron McCann Ulcer Index (as used in freefincal's Downside Protection Calculator).
      * UI = sqrt(mean(drawdown_pct^2)). Lower values mean less investor stress.
+     * [baselinePeak] optionally supplies a pre-window ATH as the initial drawdown reference,
+     * matching [calculateDrawdownSeries].
      */
-    fun calculateUlcerIndex(rawPoints: List<NavPoint>): Double? {
-        val dd = calculateDrawdownSeries(rawPoints)
+    fun calculateUlcerIndex(
+        rawPoints: List<NavPoint>,
+        baselinePeak: Double? = null
+    ): Double? {
+        val dd = calculateDrawdownSeries(rawPoints, baselinePeak)
         if (dd.size < 2) return null
         val meanSq = dd.sumOf { it.drawdownPercent * it.drawdownPercent } / dd.size.toDouble()
         return sqrt(meanSq)
