@@ -793,13 +793,22 @@ private fun DirectRegularCard(
                                 )
                             }
                         }
-                        comp.fiveYearSipExtraInr?.let { extra ->
+                        if (comp.fiveYearSipExtraInr != null) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("₹10k / mo SIP", style = MaterialTheme.typography.bodySmall)
                                 Text(
-                                    "+${FinanceMath.formatInr(extra)}",
+                                    "+${FinanceMath.formatInr(comp.fiveYearSipExtraInr)}",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (extra >= 0) gainColor() else lossColor()
+                                    color = if (comp.fiveYearSipExtraInr >= 0) gainColor() else lossColor()
+                                )
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("₹10k / mo SIP", style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    "Insufficient NAV history",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }

@@ -46,6 +46,8 @@ import com.pankajanand.historicalmf.data.MfRepository
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.Scheme
+import com.pankajanand.historicalmf.domain.SipDataIssue
+import com.pankajanand.historicalmf.domain.SipSimulationOutcome
 import com.pankajanand.historicalmf.ui.components.CleanCard
 import com.pankajanand.historicalmf.ui.components.InvestedVsValueChart
 import com.pankajanand.historicalmf.ui.components.SchemePickerDialog
@@ -106,11 +108,20 @@ fun CalculatorsScreen(
         if (first != null && candidate.isBefore(first)) first else candidate
     }
 
-    val backtestResult = remember(isBacktestMode, isSip, selectedScheme, schemeHistory, amount, startDate, endDate, stepUpPercent) {
+    val sipOutcome = remember(isBacktestMode, isSip, selectedScheme, schemeHistory, amount, startDate, endDate, stepUpPercent) {
+        val s = selectedScheme
+        if (!isBacktestMode || !isSip || s == null || schemeHistory.size < 2 || amount <= 0.0) {
+            null
+        } else {
+            FinanceMath.simulateSipOutcome(s.schemeCode, s.schemeName, schemeHistory, amount, startDate, endDate, stepUpPercent)
+        }
+    }
+
+    val backtestResult = remember(isBacktestMode, isSip, selectedScheme, schemeHistory, amount, startDate, endDate, stepUpPercent, sipOutcome) {
         val s = selectedScheme ?: return@remember null
         if (!isBacktestMode || schemeHistory.size < 2 || amount <= 0.0) return@remember null
         if (isSip) {
-            FinanceMath.simulateSip(s.schemeCode, s.schemeName, schemeHistory, amount, startDate, endDate, stepUpPercent)
+            (sipOutcome as? SipSimulationOutcome.Completed)?.result
         } else {
             FinanceMath.simulateLumpsum(s.schemeCode, s.schemeName, schemeHistory, amount, startDate, endDate)
         }
@@ -350,9 +361,18 @@ fun CalculatorsScreen(
                     }
                 }
             } else if (isBacktestMode) {
+                val sipIssue = (sipOutcome as? SipSimulationOutcome.InsufficientData)?.reason
+                val message = when {
+                    isSip && sipIssue == SipDataIssue.SPARSE_HISTORY ->
+                        "The available NAV history is too sparse to price every monthly SIP installment on a distinct NAV date. Try a shorter lookback or import more complete historical NAVs."
+                    isSip && sipIssue == SipDataIssue.NO_USABLE_HISTORY ->
+                        "No NAV history is available on or after the backtest start date. Sync full historical NAVs or choose a shorter lookback."
+                    else ->
+                        "Only ${schemeHistory.size} NAV point(s) stored locally for this scheme. Open Sync → GitHub Release Archive (funds.db.tar.gz) to import complete historical NAVs for every fund."
+                }
                 CleanCard {
                     Text(
-                        "Only ${schemeHistory.size} NAV point(s) stored locally for this scheme. Open Sync → GitHub Release Archive (funds.db.tar.gz) to import complete historical NAVs for every fund.",
+                        message,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp)

@@ -12,6 +12,8 @@ object FinanceMath {
     // ~1 year allowing for weekend/holiday drift at a calendar-year range boundary.
     private const val MIN_RISK_RATIO_DAYS = 360L
     private const val MIN_RISK_RATIO_OBSERVATIONS = 5
+    // Maximum forward gap (weekend + public holidays) for a SIP installment falling on a non-NAV day.
+    private const val MAX_SIP_FORWARD_NAV_DAYS = 5L
 
     fun calculateAbsoluteReturn(startNav: Double, endNav: Double): Double? {
         if (startNav <= 0.0 || endNav < 0.0) return null
@@ -759,6 +761,19 @@ object FinanceMath {
         return ((low + high) / 2.0) * 100.0
     }
 
+    /**
+     * Simulates a monthly SIP backtest.
+     *
+     * Installment schedule and NAV policy:
+     * - The schedule starts at the first available NAV on/after [startDate] (`effectiveStart`),
+     *   so a late-starting history does not collapse earlier installments onto one NAV.
+     * - For each scheduled date, use the first NAV on/after it when that NAV is within
+     *   [MAX_SIP_FORWARD_NAV_DAYS] days (covering weekend/holiday settlement). Otherwise use the
+     *   most recent NAV before the scheduled date. A future NAV beyond that tolerance is never used.
+     * - Every installment must map to a distinct, monotonically increasing NAV date. If the history
+     *   is too sparse to resolve an installment uniquely, returns null instead of silently skipping
+     *   installments (insufficient-data signal). Use [simulateSipOutcome] for the detailed reason.
+     */
     fun simulateSip(
         schemeCode: Int,
         schemeName: String,
@@ -767,14 +782,33 @@ object FinanceMath {
         startDate: LocalDate,
         endDate: LocalDate,
         annualStepUpPercent: Double = 0.0
-    ): InvestmentSimulationResult? {
-        if (monthlyAmount <= 0.0 || rawHistory.isEmpty() || !endDate.isAfter(startDate)) return null
+    ): InvestmentSimulationResult? =
+        (simulateSipOutcome(schemeCode, schemeName, rawHistory, monthlyAmount, startDate, endDate, annualStepUpPercent)
+            as? SipSimulationOutcome.Completed)?.result
+
+    fun simulateSipOutcome(
+        schemeCode: Int,
+        schemeName: String,
+        rawHistory: List<NavPoint>,
+        monthlyAmount: Double,
+        startDate: LocalDate,
+        endDate: LocalDate,
+        annualStepUpPercent: Double = 0.0
+    ): SipSimulationOutcome {
+        if (monthlyAmount <= 0.0 || !endDate.isAfter(startDate)) {
+            return SipSimulationOutcome.InsufficientData(SipDataIssue.INVALID_INPUT)
+        }
         val history = rawHistory.sortedBy { it.date }.filter { !it.date.isAfter(endDate) }
-        if (history.isEmpty()) return null
+        if (history.isEmpty()) {
+            return SipSimulationOutcome.InsufficientData(SipDataIssue.NO_USABLE_HISTORY)
+        }
 
         val lastPoint = history.last()
-        val effectiveStart = history.firstOrNull { !it.date.isBefore(startDate) }?.date ?: return null
-        if (!lastPoint.date.isAfter(effectiveStart)) return null
+        val effectiveStart = history.firstOrNull { !it.date.isBefore(startDate) }?.date
+            ?: return SipSimulationOutcome.InsufficientData(SipDataIssue.NO_USABLE_HISTORY)
+        if (!lastPoint.date.isAfter(effectiveStart)) {
+            return SipSimulationOutcome.InsufficientData(SipDataIssue.INSUFFICIENT_HISTORY)
+        }
 
         val cashFlows = mutableListOf<CashFlow>()
         val series = mutableListOf<SimulationPoint>()
@@ -783,12 +817,13 @@ object FinanceMath {
         var installments = 0
         var currentMonthly = monthlyAmount
         var currentYearOffset = 0
+        var scheduleMonthIndex = 0
 
-        var scheduledDate = startDate
+        var scheduledDate = effectiveStart
         var lastUsedDate: LocalDate? = null
 
         while (!scheduledDate.isAfter(lastPoint.date)) {
-            val yearOffset = ChronoUnit.MONTHS.between(startDate, scheduledDate).toInt() / 12
+            val yearOffset = scheduleMonthIndex / 12
             if (yearOffset > currentYearOffset) {
                 currentYearOffset = yearOffset
                 if (annualStepUpPercent > 0.0) {
@@ -796,36 +831,41 @@ object FinanceMath {
                 }
             }
 
-            val nextScheduled = scheduledDate.plusMonths(1)
-            val scheduledYm = java.time.YearMonth.from(scheduledDate)
             val onOrAfter = history.firstOrNull { !it.date.isBefore(scheduledDate) }
-            val navPoint = when {
-                onOrAfter != null && onOrAfter.date.isBefore(nextScheduled) -> onOrAfter
-                else -> history.firstOrNull { java.time.YearMonth.from(it.date) == scheduledYm }
-                    ?: history.lastOrNull { !it.date.isAfter(scheduledDate) }
-                    ?: onOrAfter
-            } ?: break
-
-            // Avoid double-buying on the exact same sparse historical NAV point in the same month
-            if (lastUsedDate == null || navPoint.date != lastUsedDate) {
-                val units = currentMonthly / navPoint.nav
-                totalInvested += currentMonthly
-                totalUnits += units
-                installments++
-                cashFlows.add(CashFlow(navPoint.date, -currentMonthly))
-                series.add(
-                    SimulationPoint(
-                        date = navPoint.date,
-                        invested = totalInvested,
-                        value = totalUnits * navPoint.nav
-                    )
-                )
-                lastUsedDate = navPoint.date
+            val navPoint = if (onOrAfter != null &&
+                ChronoUnit.DAYS.between(scheduledDate, onOrAfter.date) <= MAX_SIP_FORWARD_NAV_DAYS
+            ) {
+                onOrAfter
+            } else {
+                history.lastOrNull { it.date.isBefore(scheduledDate) }
+                    ?: return SipSimulationOutcome.InsufficientData(SipDataIssue.SPARSE_HISTORY)
             }
-            scheduledDate = nextScheduled
+
+            // Too-sparse history must not silently skip an installment or reuse the same NAV date.
+            if (lastUsedDate != null && !navPoint.date.isAfter(lastUsedDate)) {
+                return SipSimulationOutcome.InsufficientData(SipDataIssue.SPARSE_HISTORY)
+            }
+
+            val units = currentMonthly / navPoint.nav
+            totalInvested += currentMonthly
+            totalUnits += units
+            installments++
+            cashFlows.add(CashFlow(navPoint.date, -currentMonthly))
+            series.add(
+                SimulationPoint(
+                    date = navPoint.date,
+                    invested = totalInvested,
+                    value = totalUnits * navPoint.nav
+                )
+            )
+            lastUsedDate = navPoint.date
+            scheduleMonthIndex++
+            scheduledDate = effectiveStart.plusMonths(scheduleMonthIndex.toLong())
         }
 
-        if (installments == 0 || totalInvested <= 0.0) return null
+        if (installments == 0 || totalInvested <= 0.0) {
+            return SipSimulationOutcome.InsufficientData(SipDataIssue.INSUFFICIENT_HISTORY)
+        }
 
         val currentValue = totalUnits * lastPoint.nav
         if (series.last().date != lastPoint.date) {
@@ -837,20 +877,22 @@ object FinanceMath {
         val absRet = (absGain / totalInvested) * 100.0
         val xirr = calculateXirr(cashFlows)
 
-        return InvestmentSimulationResult(
-            schemeCode = schemeCode,
-            schemeName = schemeName,
-            totalInvested = totalInvested,
-            currentValue = currentValue,
-            absoluteGain = absGain,
-            absoluteReturnPercent = absRet,
-            annualizedReturnPercent = xirr,
-            totalUnits = totalUnits,
-            averageNav = totalInvested / totalUnits,
-            installmentsCount = installments,
-            effectiveStartDate = series.first().date,
-            effectiveEndDate = lastPoint.date,
-            series = series
+        return SipSimulationOutcome.Completed(
+            InvestmentSimulationResult(
+                schemeCode = schemeCode,
+                schemeName = schemeName,
+                totalInvested = totalInvested,
+                currentValue = currentValue,
+                absoluteGain = absGain,
+                absoluteReturnPercent = absRet,
+                annualizedReturnPercent = xirr,
+                totalUnits = totalUnits,
+                averageNav = totalInvested / totalUnits,
+                installmentsCount = installments,
+                effectiveStartDate = series.first().date,
+                effectiveEndDate = lastPoint.date,
+                series = series
+            )
         )
     }
 

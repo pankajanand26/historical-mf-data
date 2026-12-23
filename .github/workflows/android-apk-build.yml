@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.6.2
+          TAG: android-v1.6.3
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.6.2" \
-              --notes "Fixes missing and invisible lines in Watchlist Compare graphs (Normalized Growth & Rolling Return Comparison): replaces near-black chart series color #0F172A with high-contrast Light/Dark palettes (Cobalt, Violet, Emerald, Amber, Rose, Cyan), fixes Common Dates overlap collapsing when 2-point catalog funds are compared with full-history funds, preserves consistent series colors across chips and both charts, disambiguates duplicate scheme names (Direct/Regular), draws stepped stroke widths with start/end marker dots and X-axis dates, and notes excluded funds clearly. Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
+              --title "MF Explorer Android v1.6.3" \
+              --notes "Fixes SIP backtests so installments no longer use look-ahead or first-NAV-of-month NAVs or get silently skipped on sparse history: schedule starts at the first available NAV on/after the requested start date, uses the next NAV only within a 5-day holiday tolerance otherwise the most recent prior NAV, and returns an explicit insufficient-data outcome with clearer calculator/compare messaging. Adds regression tests for tolerance boundaries, monthly seed-style dates, end-of-month anchoring, effective start dates, and sparse histories. Includes prior risk-ratio history requirements and ATH-baseline drawdown fixes. Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
           fi

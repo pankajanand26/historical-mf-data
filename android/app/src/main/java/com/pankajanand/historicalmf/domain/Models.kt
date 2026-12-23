@@ -245,6 +245,18 @@ data class InvestmentSimulationResult(
     val series: List<SimulationPoint>
 )
 
+enum class SipDataIssue {
+    INVALID_INPUT,
+    NO_USABLE_HISTORY,
+    INSUFFICIENT_HISTORY,
+    SPARSE_HISTORY
+}
+
+sealed interface SipSimulationOutcome {
+    data class Completed(val result: InvestmentSimulationResult) : SipSimulationOutcome
+    data class InsufficientData(val reason: SipDataIssue) : SipSimulationOutcome
+}
+
 data class ProjectionResult(
     val totalInvested: Double,
     val estimatedValue: Double,

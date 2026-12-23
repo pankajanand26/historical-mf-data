@@ -3,6 +3,8 @@ package com.pankajanand.historicalmf
 import com.pankajanand.historicalmf.domain.CashFlow
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.NavPoint
+import com.pankajanand.historicalmf.domain.SipDataIssue
+import com.pankajanand.historicalmf.domain.SipSimulationOutcome
 import com.pankajanand.historicalmf.domain.TimeRange
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -74,6 +76,378 @@ class FinanceMathTest {
         assertEquals(250_000.0, result.totalInvested, 1e-6)
         assertTrue(result.currentValue > result.totalInvested)
         assertTrue((result.annualizedReturnPercent ?: 0.0) > 0.0)
+    }
+
+    @Test
+    fun sipDoesNotLookAheadBeyondHolidayTolerance() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 15), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 2), 101.0),
+            NavPoint(LocalDate.of(2024, 3, 1), 102.0),
+            NavPoint(LocalDate.of(2024, 3, 15), 103.0)
+        )
+        val result = FinanceMath.simulateSip(
+            schemeCode = 1,
+            schemeName = "Lookahead Test",
+            rawHistory = history,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 15),
+            endDate = LocalDate.of(2024, 3, 31)
+        )
+        assertNotNull(result)
+        assertEquals(3, result!!.installmentsCount)
+        // Feb 15 -> Mar 1 is 15 days ahead (beyond tolerance) so use previous NAV Feb 2
+        assertEquals(
+            listOf(LocalDate.of(2024, 1, 15), LocalDate.of(2024, 2, 2), LocalDate.of(2024, 3, 15)),
+            result.series.map { it.date }
+        )
+    }
+
+    @Test
+    fun sipUsesPreviousNavInsteadOfFirstNavInScheduledMonth() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 25), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 3), 101.0),
+            NavPoint(LocalDate.of(2024, 2, 20), 102.0),
+            NavPoint(LocalDate.of(2024, 3, 28), 103.0),
+            NavPoint(LocalDate.of(2024, 4, 25), 104.0)
+        )
+        val result = FinanceMath.simulateSip(
+            schemeCode = 1,
+            schemeName = "Backdate Test",
+            rawHistory = history,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 25),
+            endDate = LocalDate.of(2024, 4, 25)
+        )
+        assertNotNull(result)
+        // Feb 25 -> Feb 20 (nearest previous), not Feb 3 (first NAV in February)
+        // Mar 25 -> Mar 28 (next business day within tolerance)
+        assertEquals(
+            listOf(
+                LocalDate.of(2024, 1, 25),
+                LocalDate.of(2024, 2, 20),
+                LocalDate.of(2024, 3, 28),
+                LocalDate.of(2024, 4, 25)
+            ),
+            result!!.series.map { it.date }
+        )
+    }
+
+    @Test
+    fun sipUsesNextNavWithinHolidayTolerance() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 6, 28), 100.0), // Fri
+            NavPoint(LocalDate.of(2024, 7, 29), 101.0), // Mon after Jul 28 schedule
+            NavPoint(LocalDate.of(2024, 8, 28), 102.0),
+            NavPoint(LocalDate.of(2024, 9, 30), 103.0)  // Mon after Sep 28 schedule
+        )
+        val result = FinanceMath.simulateSip(
+            schemeCode = 1,
+            schemeName = "Holiday Tolerance Test",
+            rawHistory = history,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 6, 28),
+            endDate = LocalDate.of(2024, 9, 30)
+        )
+        assertNotNull(result)
+        assertEquals(4, result!!.installmentsCount)
+        assertEquals(
+            listOf(
+                LocalDate.of(2024, 6, 28),
+                LocalDate.of(2024, 7, 29),
+                LocalDate.of(2024, 8, 28),
+                LocalDate.of(2024, 9, 30)
+            ),
+            result.series.map { it.date }
+        )
+    }
+
+    @Test
+    fun sipReturnsNullWhenSparseHistoryReusesTheSameNavDate() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 4, 1), 104.0)
+        )
+        val result = FinanceMath.simulateSip(
+            schemeCode = 1,
+            schemeName = "Sparse History Test",
+            rawHistory = history,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 1),
+            endDate = LocalDate.of(2024, 4, 30)
+        )
+        assertNull(result)
+
+        val outcome = FinanceMath.simulateSipOutcome(
+            schemeCode = 1,
+            schemeName = "Sparse History Test",
+            rawHistory = history,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 1),
+            endDate = LocalDate.of(2024, 4, 30)
+        )
+        assertEquals(
+            SipSimulationOutcome.InsufficientData(SipDataIssue.SPARSE_HISTORY),
+            outcome
+        )
+    }
+
+    @Test
+    fun sipForwardToleranceBoundaryAcceptsFiveDaysButNotSix() {
+        val exactFiveHistory = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 6), 101.0), // exactly 5 days after Feb 1 schedule
+            NavPoint(LocalDate.of(2024, 3, 1), 102.0)
+        )
+        val exactFive = FinanceMath.simulateSip(
+            schemeCode = 1,
+            schemeName = "Tolerance 5d",
+            rawHistory = exactFiveHistory,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 1),
+            endDate = LocalDate.of(2024, 3, 1)
+        )
+        assertNotNull(exactFive)
+        assertEquals(3, exactFive!!.installmentsCount)
+        assertEquals(
+            listOf(LocalDate.of(2024, 1, 1), LocalDate.of(2024, 2, 6), LocalDate.of(2024, 3, 1)),
+            exactFive.series.map { it.date }
+        )
+
+        val sixDayHistory = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 15), 100.5),
+            NavPoint(LocalDate.of(2024, 2, 7), 101.0), // 6 days after Feb 1 schedule -> reject forward NAV
+            NavPoint(LocalDate.of(2024, 3, 1), 102.0)
+        )
+        val sixDay = FinanceMath.simulateSip(
+            schemeCode = 1,
+            schemeName = "Tolerance 6d",
+            rawHistory = sixDayHistory,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 1),
+            endDate = LocalDate.of(2024, 3, 1)
+        )
+        assertNotNull(sixDay)
+        assertEquals(
+            listOf(LocalDate.of(2024, 1, 1), LocalDate.of(2024, 1, 15), LocalDate.of(2024, 3, 1)),
+            sixDay!!.series.map { it.date }
+        )
+    }
+
+    @Test
+    fun sipWithMonthlySeedStyleNavsAndMidMonthStartAnchorsToEffectiveStart() {
+        val history = (0..5).map { m ->
+            NavPoint(LocalDate.of(2024, 1, 1).plusMonths(m.toLong()), 100.0 + m)
+        }
+        val result = FinanceMath.simulateSip(
+            schemeCode = 1,
+            schemeName = "Seed Style Test",
+            rawHistory = history,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 21),
+            endDate = LocalDate.of(2024, 6, 30)
+        )
+        assertNotNull(result)
+        assertEquals(5, result!!.installmentsCount)
+        assertEquals(
+            listOf(
+                LocalDate.of(2024, 2, 1),
+                LocalDate.of(2024, 3, 1),
+                LocalDate.of(2024, 4, 1),
+                LocalDate.of(2024, 5, 1),
+                LocalDate.of(2024, 6, 1)
+            ),
+            result.series.map { it.date }
+        )
+        assertEquals(LocalDate.of(2024, 2, 1), result.effectiveStartDate)
+    }
+
+    @Test
+    fun sipEndOfMonthAnchorDoesNotDrift() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 101.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 102.0)
+        )
+        val result = FinanceMath.simulateSip(
+            schemeCode = 1,
+            schemeName = "Month End Test",
+            rawHistory = history,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 31),
+            endDate = LocalDate.of(2024, 3, 31)
+        )
+        assertNotNull(result)
+        assertEquals(3, result!!.installmentsCount)
+        assertEquals(
+            listOf(
+                LocalDate.of(2024, 1, 31),
+                LocalDate.of(2024, 2, 29),
+                LocalDate.of(2024, 3, 31)
+            ),
+            result.series.map { it.date }
+        )
+    }
+
+    @Test
+    fun sipOutcomeReportsNoUsableHistoryWhenStartIsAfterLastNav() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 1), 101.0)
+        )
+        val outcome = FinanceMath.simulateSipOutcome(
+            schemeCode = 1,
+            schemeName = "Start After History",
+            rawHistory = history,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 3, 1),
+            endDate = LocalDate.of(2024, 6, 1)
+        )
+        assertEquals(
+            SipSimulationOutcome.InsufficientData(SipDataIssue.NO_USABLE_HISTORY),
+            outcome
+        )
+    }
+
+    @Test
+    fun sipOutcomeReportsInvalidInputForBadAmountOrDateRange() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 1), 101.0)
+        )
+        fun outcome(amount: Double, start: LocalDate, end: LocalDate) =
+            FinanceMath.simulateSipOutcome(
+                schemeCode = 1,
+                schemeName = "Invalid Input Test",
+                rawHistory = history,
+                monthlyAmount = amount,
+                startDate = start,
+                endDate = end
+            )
+
+        val invalid = SipSimulationOutcome.InsufficientData(SipDataIssue.INVALID_INPUT)
+        assertEquals(invalid, outcome(0.0, LocalDate.of(2024, 1, 1), LocalDate.of(2024, 2, 1)))
+        assertEquals(invalid, outcome(-1_000.0, LocalDate.of(2024, 1, 1), LocalDate.of(2024, 2, 1)))
+        assertEquals(invalid, outcome(10_000.0, LocalDate.of(2024, 2, 1), LocalDate.of(2024, 1, 1)))
+        assertEquals(invalid, outcome(10_000.0, LocalDate.of(2024, 1, 1), LocalDate.of(2024, 1, 1)))
+    }
+
+    @Test
+    fun sipOutcomeReportsNoUsableHistoryForEmptyOrOutOfRangeHistory() {
+        val emptyOutcome = FinanceMath.simulateSipOutcome(
+            schemeCode = 1,
+            schemeName = "Empty History",
+            rawHistory = emptyList(),
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 1),
+            endDate = LocalDate.of(2024, 12, 31)
+        )
+        assertEquals(
+            SipSimulationOutcome.InsufficientData(SipDataIssue.NO_USABLE_HISTORY),
+            emptyOutcome
+        )
+
+        val afterEndOutcome = FinanceMath.simulateSipOutcome(
+            schemeCode = 1,
+            schemeName = "History After End",
+            rawHistory = listOf(
+                NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+                NavPoint(LocalDate.of(2024, 2, 1), 101.0)
+            ),
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2023, 1, 1),
+            endDate = LocalDate.of(2023, 12, 31)
+        )
+        assertEquals(
+            SipSimulationOutcome.InsufficientData(SipDataIssue.NO_USABLE_HISTORY),
+            afterEndOutcome
+        )
+    }
+
+    @Test
+    fun sipOutcomeReportsInsufficientHistoryWithSingleUsablePoint() {
+        val outcome = FinanceMath.simulateSipOutcome(
+            schemeCode = 1,
+            schemeName = "Single Usable Point",
+            rawHistory = listOf(
+                NavPoint(LocalDate.of(2023, 12, 1), 99.0),
+                NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+                NavPoint(LocalDate.of(2024, 2, 1), 101.0)
+            ),
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 1),
+            endDate = LocalDate.of(2024, 1, 15)
+        )
+        assertEquals(
+            SipSimulationOutcome.InsufficientData(SipDataIssue.INSUFFICIENT_HISTORY),
+            outcome
+        )
+    }
+
+    @Test
+    fun sipAppendsTerminalValuationAndOutcomeMatchesResult() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 15), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 15), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 10), 120.0)
+        )
+        val result = FinanceMath.simulateSip(
+            schemeCode = 1,
+            schemeName = "Terminal Point Test",
+            rawHistory = history,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 15),
+            endDate = LocalDate.of(2024, 3, 31)
+        )
+        assertNotNull(result)
+        assertEquals(2, result!!.installmentsCount)
+        assertEquals(20_000.0, result.totalInvested, 1e-6)
+        assertEquals(3, result.series.size)
+        assertEquals(
+            listOf(
+                LocalDate.of(2024, 1, 15),
+                LocalDate.of(2024, 2, 15),
+                LocalDate.of(2024, 3, 10)
+            ),
+            result.series.map { it.date }
+        )
+        val terminal = result.series.last()
+        assertEquals(20_000.0, terminal.invested, 1e-6)
+        assertEquals(result.currentValue, terminal.value, 1e-6)
+
+        val outcome = FinanceMath.simulateSipOutcome(
+            schemeCode = 1,
+            schemeName = "Terminal Point Test",
+            rawHistory = history,
+            monthlyAmount = 10_000.0,
+            startDate = LocalDate.of(2024, 1, 15),
+            endDate = LocalDate.of(2024, 3, 31)
+        )
+        assertEquals(SipSimulationOutcome.Completed(result), outcome)
+    }
+
+    @Test
+    fun sipStartsScheduleAtEffectiveStartForStepUpAndHistoryGaps() {
+        val effectiveStart = LocalDate.of(2023, 7, 15)
+        val history = (0..15).map { m ->
+            NavPoint(effectiveStart.plusMonths(m.toLong()), 100.0)
+        }
+        val result = FinanceMath.simulateSip(
+            schemeCode = 1,
+            schemeName = "Effective Start Test",
+            rawHistory = history,
+            monthlyAmount = 1_000.0,
+            startDate = LocalDate.of(2022, 1, 1),
+            endDate = LocalDate.of(2024, 10, 31),
+            annualStepUpPercent = 10.0
+        )
+        assertNotNull(result)
+        // 16 installments from Jul 2023 to Oct 2024: 12 at 1000, 4 at 1100
+        assertEquals(16, result!!.installmentsCount)
+        assertEquals(16_400.0, result.totalInvested, 1e-6)
+        assertEquals(effectiveStart, result.effectiveStartDate)
     }
 
     @Test
