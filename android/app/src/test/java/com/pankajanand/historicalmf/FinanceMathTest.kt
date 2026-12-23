@@ -126,6 +126,110 @@ class FinanceMathTest {
     }
 
     @Test
+    fun riskRatiosAreNullForPeriodsShorterThanOneYear() {
+        val shortStart = LocalDate.of(2025, 1, 1)
+        // Three months (~90 days) with a drawdown and a ~3% absolute return.
+        val threeMonth = listOf(
+            NavPoint(shortStart, 100.0),
+            NavPoint(shortStart.plusDays(15), 102.0),
+            NavPoint(shortStart.plusDays(30), 97.0),
+            NavPoint(shortStart.plusDays(45), 101.0),
+            NavPoint(shortStart.plusDays(60), 104.0),
+            NavPoint(shortStart.plusDays(75), 100.0),
+            NavPoint(shortStart.plusDays(90), 103.0)
+        )
+        val shortRisk = FinanceMath.calculateRiskMetrics(threeMonth)
+        assertNotNull(shortRisk.annualizedVolatility)
+        assertNull(shortRisk.sharpeRatio)
+        assertNull(shortRisk.sortinoRatio)
+        assertNull(shortRisk.calmarRatio)
+
+        // 180-364 days used to be annualized via CAGR and fed into the ratios.
+        val eightMonth = listOf(
+            NavPoint(LocalDate.of(2025, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2025, 3, 1), 108.0),
+            NavPoint(LocalDate.of(2025, 5, 1), 101.0),
+            NavPoint(LocalDate.of(2025, 7, 1), 110.0),
+            NavPoint(LocalDate.of(2025, 9, 1), 106.0)
+        )
+        val eightMonthRisk = FinanceMath.calculateRiskMetrics(eightMonth)
+        assertNull(eightMonthRisk.sharpeRatio)
+        assertNull(eightMonthRisk.sortinoRatio)
+        assertNull(eightMonthRisk.calmarRatio)
+
+        // Just below the one-year tolerance (360 days) stays null.
+        val justUnderYearStart = LocalDate.of(2025, 1, 1)
+        val justUnderYear = listOf(
+            NavPoint(justUnderYearStart, 100.0),
+            NavPoint(justUnderYearStart.plusDays(60), 108.0),
+            NavPoint(justUnderYearStart.plusDays(120), 97.0),
+            NavPoint(justUnderYearStart.plusDays(180), 110.0),
+            NavPoint(justUnderYearStart.plusDays(240), 102.0),
+            NavPoint(justUnderYearStart.plusDays(300), 106.0),
+            NavPoint(justUnderYearStart.plusDays(359), 104.0)
+        )
+        val justUnderYearRisk = FinanceMath.calculateRiskMetrics(justUnderYear)
+        assertNull(justUnderYearRisk.sharpeRatio)
+        assertNull(justUnderYearRisk.sortinoRatio)
+        assertNull(justUnderYearRisk.calmarRatio)
+    }
+
+    @Test
+    fun riskRatiosAllowCalendarYearRangeShortenedByWeekend() {
+        // 1Y cutoff for Monday 2026-03-02 is Sunday 2025-03-02, so filterByRange starts Monday 2025-03-03.
+        val history = listOf(
+            NavPoint(LocalDate.of(2025, 3, 3), 100.0),
+            NavPoint(LocalDate.of(2025, 6, 2), 110.0),
+            NavPoint(LocalDate.of(2025, 9, 1), 95.0),
+            NavPoint(LocalDate.of(2025, 12, 1), 108.0),
+            NavPoint(LocalDate.of(2026, 3, 2), 105.0)
+        )
+        val rangePoints = FinanceMath.filterByRange(history, TimeRange.ONE_YEAR)
+        assertTrue(java.time.temporal.ChronoUnit.DAYS.between(rangePoints.first().date, rangePoints.last().date) < 365L)
+
+        val risk = FinanceMath.calculateRiskMetrics(rangePoints)
+        assertNotNull(risk.sharpeRatio)
+        assertNotNull(risk.sortinoRatio)
+        assertNotNull(risk.calmarRatio)
+    }
+
+    @Test
+    fun riskRatiosRequireAtLeastFiveObservationsForLongHistory() {
+        val fourPointLong = listOf(
+            NavPoint(LocalDate.of(2023, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2023, 7, 1), 90.0),
+            NavPoint(LocalDate.of(2024, 1, 1), 110.0),
+            NavPoint(LocalDate.of(2025, 1, 1), 100.0)
+        )
+        val risk = FinanceMath.calculateRiskMetrics(fourPointLong)
+        assertNull(risk.sharpeRatio)
+        assertNull(risk.sortinoRatio)
+        assertNull(risk.calmarRatio)
+    }
+
+    @Test
+    fun riskRatiosAreNullForTwoPointHistory() {
+        val shortTwoPoint = listOf(
+            NavPoint(LocalDate.of(2025, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2025, 4, 1), 90.0)
+        )
+        val shortRisk = FinanceMath.calculateRiskMetrics(shortTwoPoint)
+        assertNull(shortRisk.sharpeRatio)
+        assertNull(shortRisk.sortinoRatio)
+        assertNull(shortRisk.calmarRatio)
+
+        // Even a long two-point history has too few observations for risk ratios.
+        val longTwoPoint = listOf(
+            NavPoint(LocalDate.of(2023, 1, 1), 120.0),
+            NavPoint(LocalDate.of(2025, 1, 1), 100.0)
+        )
+        val longRisk = FinanceMath.calculateRiskMetrics(longTwoPoint)
+        assertNull(longRisk.sharpeRatio)
+        assertNull(longRisk.sortinoRatio)
+        assertNull(longRisk.calmarRatio)
+    }
+
+    @Test
     fun indianCurrencyFormatting() {
         assertEquals("₹500", FinanceMath.formatInr(500.0))
         assertEquals("₹12,345", FinanceMath.formatInr(12345.0))

@@ -9,6 +9,10 @@ import kotlin.math.sqrt
 
 object FinanceMath {
 
+    // ~1 year allowing for weekend/holiday drift at a calendar-year range boundary.
+    private const val MIN_RISK_RATIO_DAYS = 360L
+    private const val MIN_RISK_RATIO_OBSERVATIONS = 5
+
     fun calculateAbsoluteReturn(startNav: Double, endNav: Double): Double? {
         if (startNav <= 0.0 || endNav < 0.0) return null
         return ((endNav - startNav) / startNav) * 100.0
@@ -82,6 +86,9 @@ object FinanceMath {
      * when omitted it falls back to the first window date. Return-based ratios (Sharpe/Sortino)
      * stay window-based, and Calmar is null when a baseline is applied because its numerator and
      * denominator would otherwise use different bases.
+     *
+     * Sharpe, Sortino and Calmar are null unless the window spans at least ~1 year (360 days) and
+     * has at least five distinct positive-NAV observations.
      */
     fun calculateRiskMetrics(
         rawPoints: List<NavPoint>,
@@ -159,10 +166,9 @@ object FinanceMath {
         var calmarRatio: Double? = null
 
         val totalDays = ChronoUnit.DAYS.between(points.first().date, points.last().date)
-        val annualizedReturn = if (totalDays >= 180L) {
+        // Risk ratios need ~1 year of history; shorter periods are not annualized.
+        val annualizedReturn = if (totalDays >= MIN_RISK_RATIO_DAYS) {
             calculateCagr(points.first().nav, points.last().nav, totalDays)
-        } else if (totalDays > 0L) {
-            calculateAbsoluteReturn(points.first().nav, points.last().nav)
         } else null
 
         if (points.size >= 5) {
@@ -202,7 +208,7 @@ object FinanceMath {
             }
         }
 
-        if (!baselineApplied && annualizedReturn != null && abs(maxDrawdown) > 0.01) {
+        if (!baselineApplied && annualizedReturn != null && points.size >= MIN_RISK_RATIO_OBSERVATIONS && abs(maxDrawdown) > 0.01) {
             calmarRatio = annualizedReturn / abs(maxDrawdown)
         }
 
