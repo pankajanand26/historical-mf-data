@@ -30,6 +30,92 @@ class FinanceMathTest {
     }
 
     @Test
+    fun periodReturnsRejectStaleBaselineAcrossMultiMonthNavGap() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2022, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2022, 7, 1), 120.0),
+            NavPoint(LocalDate.of(2024, 1, 1), 140.0)
+        )
+        // 1Y target is 2023-01-01; the nearest prior NAV is ~6 months stale.
+        assertNull(FinanceMath.calculatePeriodReturn(history, 12))
+        val summary = FinanceMath.calculateReturnsSummary(history)
+        assertNull(summary.oneYear)
+        assertNull(FinanceMath.calculateRangeReturn(history, TimeRange.ONE_YEAR))
+    }
+
+    @Test
+    fun periodReturnFallsBackToAfterTargetBaselineWhenBeforeTargetIsStale() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2023, 12, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 1), 110.0),
+            NavPoint(LocalDate.of(2025, 1, 20), 130.0)
+        )
+        // 1Y target is 2024-01-20: 2023-12-01 is 50 days stale, but 2024-02-01 is 12 days after.
+        val detail = FinanceMath.calculatePeriodReturnDetails(history, 12)
+        assertNotNull(detail)
+        assertEquals(LocalDate.of(2024, 2, 1), detail!!.startDate)
+        assertEquals(354L, detail.days)
+        assertEquals(18.1818, detail.absoluteReturnPercent, 1e-3)
+    }
+
+    @Test
+    fun monthlySeedDataUsesSharedBaselineForChartAndHistoricalOneYearReturn() {
+        val start = LocalDate.of(2024, 1, 1)
+        // Monthly seed-style NAVs on the 1st plus a mid-month latest NAV.
+        val monthly = (0..24).map { m -> NavPoint(start.plusMonths(m.toLong()), 100.0 + m) }
+        val latest = NavPoint(LocalDate.of(2026, 1, 15), 130.0)
+        val history = monthly + latest
+
+        // The 1Y target is 2025-01-15, so the shared baseline is 2025-01-01.
+        // filterByRange() still starts at 2025-02-01, which used to drive the chart return.
+        val rangePoints = FinanceMath.filterByRange(history, TimeRange.ONE_YEAR)
+        assertEquals(LocalDate.of(2025, 2, 1), rangePoints.first().date)
+
+        val summary = FinanceMath.calculateReturnsSummary(history)
+        val chart = FinanceMath.calculateRangeReturn(history, TimeRange.ONE_YEAR)
+        assertNotNull(chart)
+        assertEquals(LocalDate.of(2025, 1, 1), chart!!.startDate)
+        assertEquals(latest.date, chart.endDate)
+        assertEquals(379L, chart.days)
+        assertEquals(summary.oneYear!!, chart.absoluteReturnPercent, 1e-9)
+
+        val oldChartAbs = FinanceMath.calculateAbsoluteReturn(rangePoints.first().nav, rangePoints.last().nav)!!
+        assertTrue(kotlin.math.abs(oldChartAbs - chart.absoluteReturnPercent) > 1.0)
+    }
+
+    @Test
+    fun periodReturnAllowsSlightlyShortHistoryWithinTolerance() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 5), 100.0),
+            NavPoint(LocalDate.of(2025, 1, 1), 110.0)
+        )
+        // 1Y target is 2024-01-01; earliest NAV is only 4 days later.
+        val detail = FinanceMath.calculatePeriodReturnDetails(history, 12)
+        assertNotNull(detail)
+        assertEquals(LocalDate.of(2024, 1, 5), detail!!.startDate)
+        assertEquals(LocalDate.of(2025, 1, 1), detail.endDate)
+        assertEquals(362L, detail.days)
+        assertEquals(10.0, detail.absoluteReturnPercent, 1e-9)
+        assertNull(detail.cagrPercent)
+    }
+
+    @Test
+    fun monthlySeedThreeYearChartCagrMatchesHistoricalTile() {
+        val start = LocalDate.of(2021, 1, 1)
+        val monthly = (0..48).map { m -> NavPoint(start.plusMonths(m.toLong()), 100.0 + m) }
+        val history = monthly + NavPoint(LocalDate.of(2025, 2, 15), 200.0)
+
+        val summary = FinanceMath.calculateReturnsSummary(history)
+        val chart = FinanceMath.calculateRangeReturn(history, TimeRange.THREE_YEARS)
+        assertNotNull(chart)
+        assertEquals(summary.threeYearsCagr!!, chart!!.returnPercent, 1e-9)
+        assertEquals(summary.threeYearsCagr!!, chart.cagrPercent!!, 1e-9)
+        assertTrue(chart.isAnnualized)
+        assertEquals(LocalDate.of(2022, 2, 1), chart.startDate)
+        assertEquals(LocalDate.of(2025, 2, 15), chart.endDate)
+    }
+
+    @Test
     fun xirrMatchesKnownAnnualCompoundReturn() {
         val flows = listOf(
             CashFlow(LocalDate.of(2023, 1, 1), -10000.0),

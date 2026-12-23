@@ -14,6 +14,9 @@ object FinanceMath {
     private const val MIN_RISK_RATIO_OBSERVATIONS = 5
     // Maximum forward gap (weekend + public holidays) for a SIP installment falling on a non-NAV day.
     private const val MAX_SIP_FORWARD_NAV_DAYS = 5L
+    // Period-return baselines must sit close to the calendar target: this tolerates monthly
+    // seed cadence plus weekends/holidays, while rejecting multi-month NAV gaps as stale.
+    private const val MAX_PERIOD_BASELINE_STALENESS_DAYS = 45L
 
     fun calculateAbsoluteReturn(startNav: Double, endNav: Double): Double? {
         if (startNav <= 0.0 || endNav < 0.0) return null
@@ -35,20 +38,75 @@ object FinanceMath {
         return if (filtered.size >= 2) filtered else sorted.takeLast(minOf(2, sorted.size))
     }
 
-    fun calculatePeriodReturn(points: List<NavPoint>, months: Long): Pair<Double, Long>? {
-        if (points.size < 2) return null
-        val end = points.last()
-        val targetDate = end.date.minusMonths(months)
-        // Find the closest point at or just before targetDate, or earliest point if history is slightly shorter
-        val startCandidate = points.lastOrNull { !it.date.isAfter(targetDate) } ?: return null
-        val days = ChronoUnit.DAYS.between(startCandidate.date, end.date)
+    private fun findPeriodBaseline(
+        points: List<NavPoint>,
+        endDate: LocalDate,
+        months: Long
+    ): NavPoint? {
+        val targetDate = endDate.minusMonths(months)
+        fun withinTolerance(point: NavPoint?): Boolean =
+            point != null &&
+                abs(ChronoUnit.DAYS.between(targetDate, point.date)) <= MAX_PERIOD_BASELINE_STALENESS_DAYS
+
+        // Prefer the conventional on-or-before baseline; fall back to the first NAV after the
+        // target when the prior NAV is stale (sparse history) or history starts just after it.
+        val before = points.lastOrNull { !it.date.isAfter(targetDate) }
+        if (withinTolerance(before)) return before
+        val after = points.firstOrNull { !it.date.isBefore(targetDate) }
+        if (withinTolerance(after)) return after
+        return null
+    }
+
+    private fun buildPeriodReturn(
+        start: NavPoint,
+        end: NavPoint,
+        annualize: Boolean
+    ): PeriodReturn? {
+        val days = ChronoUnit.DAYS.between(start.date, end.date)
         if (days <= 0L) return null
-        val pct = if (months > 12L) {
-            calculateCagr(startCandidate.nav, end.nav, days)
-        } else {
-            calculateAbsoluteReturn(startCandidate.nav, end.nav)
-        } ?: return null
-        return pct to days
+        val absolute = calculateAbsoluteReturn(start.nav, end.nav) ?: return null
+        val cagr = if (days >= 365L) calculateCagr(start.nav, end.nav, days) else null
+        val reported = if (annualize) cagr ?: return null else absolute
+        return PeriodReturn(
+            startDate = start.date,
+            endDate = end.date,
+            days = days,
+            startNav = start.nav,
+            endNav = end.nav,
+            absoluteReturnPercent = absolute,
+            cagrPercent = cagr,
+            returnPercent = reported,
+            isAnnualized = annualize
+        )
+    }
+
+    fun calculatePeriodReturnDetails(points: List<NavPoint>, months: Long): PeriodReturn? {
+        val sorted = points.sortedBy { it.date }
+        if (sorted.size < 2) return null
+        val end = sorted.last()
+        val start = findPeriodBaseline(sorted, end.date, months) ?: return null
+        return buildPeriodReturn(start, end, annualize = months > 12L)
+    }
+
+    fun calculatePeriodReturn(points: List<NavPoint>, months: Long): Pair<Double, Long>? {
+        val detail = calculatePeriodReturnDetails(points, months) ?: return null
+        return detail.returnPercent to detail.days
+    }
+
+    /**
+     * Shared period-return helper for the chart hero and historical returns tiles.
+     * Uses the same baseline rules as [calculateReturnsSummary] for every finite range.
+     */
+    fun calculateRangeReturn(points: List<NavPoint>, range: TimeRange): PeriodReturn? {
+        val sorted = points.sortedBy { it.date }
+        if (sorted.size < 2) return null
+        val months = range.months ?: run {
+            val start = sorted.first()
+            val end = sorted.last()
+            val days = ChronoUnit.DAYS.between(start.date, end.date)
+            return buildPeriodReturn(start, end, annualize = days >= 365L)
+        }
+        return calculatePeriodReturnDetails(sorted, months)
     }
 
     fun calculateReturnsSummary(rawPoints: List<NavPoint>): ReturnsSummary {

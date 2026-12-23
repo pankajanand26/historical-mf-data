@@ -80,7 +80,6 @@ import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
 import kotlinx.coroutines.launch
 import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -211,15 +210,8 @@ fun SchemeDetailScreen(
         FinanceMath.calculateCalendarAndMonthlyReturns(fullHistory)
     }
 
-    val rangeReturn = remember(rangePoints) {
-        if (rangePoints.size >= 2) {
-            val first = rangePoints.first()
-            val last = rangePoints.last()
-            val days = ChronoUnit.DAYS.between(first.date, last.date)
-            val absRet = FinanceMath.calculateAbsoluteReturn(first.nav, last.nav)
-            val cagr = if (days >= 365L) FinanceMath.calculateCagr(first.nav, last.nav, days) else null
-            absRet to cagr
-        } else null
+    val rangeReturn = remember(fullHistory, selectedRange) {
+        FinanceMath.calculateRangeReturn(fullHistory, selectedRange)
     }
 
     Scaffold(
@@ -339,20 +331,19 @@ fun SchemeDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        rangeReturn?.let { (absRet, cagr) ->
+                        rangeReturn?.let { period ->
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                absRet?.let {
+                                val absRet = period.absoluteReturnPercent
+                                Text(
+                                    "${selectedRange.label}: ${FinanceMath.formatPercent(absRet)}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (absRet >= 0) gainColor() else lossColor()
+                                )
+                                period.cagrPercent?.let { cagr ->
                                     Text(
-                                        "${selectedRange.label}: ${FinanceMath.formatPercent(it)}",
+                                        "CAGR: ${FinanceMath.formatPercent(cagr)}",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (it >= 0) gainColor() else lossColor()
-                                    )
-                                }
-                                cagr?.let {
-                                    Text(
-                                        "CAGR: ${FinanceMath.formatPercent(it)}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (it >= 0) gainColor() else lossColor()
+                                        color = if (cagr >= 0) gainColor() else lossColor()
                                     )
                                 }
                             }

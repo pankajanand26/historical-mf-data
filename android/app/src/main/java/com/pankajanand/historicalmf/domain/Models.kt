@@ -93,6 +93,22 @@ data class ReturnsSummary(
     val maxIsAnnualized: Boolean = false
 )
 
+/**
+ * A period return with the actual NAV dates/days used, so callers share one baseline
+ * definition and can label or inspect the real measurement window.
+ */
+data class PeriodReturn(
+    val startDate: LocalDate,
+    val endDate: LocalDate,
+    val days: Long,
+    val startNav: Double,
+    val endNav: Double,
+    val absoluteReturnPercent: Double,
+    val cagrPercent: Double?,
+    val returnPercent: Double,
+    val isAnnualized: Boolean
+)
+
 data class RiskMetrics(
     val periodHigh: Double? = null,
     val periodLow: Double? = null,
