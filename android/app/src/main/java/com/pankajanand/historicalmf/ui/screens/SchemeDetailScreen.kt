@@ -149,9 +149,18 @@ fun SchemeDetailScreen(
     val rangePoints = remember(fullHistory, selectedRange) {
         FinanceMath.filterByRange(fullHistory, selectedRange)
     }
-    val categoryOverlay = remember(rangePoints, peerHistories, showCategoryOverlay) {
-        if (!showCategoryOverlay || peerHistories.isEmpty()) null
-        else FinanceMath.calculateCategoryAverageOverlay(rangePoints, peerHistories)
+    val categoryOverlayDetails = remember(rangePoints, peerHistories) {
+        if (peerHistories.isEmpty()) null
+        else FinanceMath.calculateCategoryAverageOverlayDetails(rangePoints, peerHistories)
+    }
+    val categoryOverlay = categoryOverlayDetails?.points
+    val visibleCategoryOverlay = if (showCategoryOverlay) categoryOverlay else null
+    val chartPoints = remember(rangePoints, visibleCategoryOverlay) {
+        FinanceMath.trimChartPointsToOverlayStart(rangePoints, visibleCategoryOverlay)
+    }
+    val categoryOverlayLabel = FinanceMath.formatCategoryOverlayLabel(categoryOverlayDetails?.peerCount)
+    LaunchedEffect(chartPoints) {
+        scrubbedPoint = null
     }
     val returnsSummary = remember(fullHistory) {
         FinanceMath.calculateReturnsSummary(fullHistory)
@@ -321,8 +330,8 @@ fun SchemeDetailScreen(
                         }
                         if (scrubbedPoint == null) {
                             ChangePill(s.dayChangePercent)
-                        } else if (rangePoints.isNotEmpty()) {
-                            ChangePill(FinanceMath.calculateAbsoluteReturn(rangePoints.first().nav, scrubbedPoint!!.nav))
+                        } else if (chartPoints.isNotEmpty()) {
+                            ChangePill(FinanceMath.calculateAbsoluteReturn(chartPoints.first().nav, scrubbedPoint!!.nav))
                         }
                     }
 
@@ -349,24 +358,33 @@ fun SchemeDetailScreen(
                             }
                         } ?: Spacer(Modifier.width(1.dp))
 
-                        if (peerHistories.isNotEmpty()) {
+                        if (categoryOverlay != null) {
                             FilterChip(
                                 selected = showCategoryOverlay,
-                                onClick = { showCategoryOverlay = !showCategoryOverlay },
-                                label = { Text("Cat Avg", style = MaterialTheme.typography.labelSmall) }
+                                onClick = {
+                                    showCategoryOverlay = !showCategoryOverlay
+                                    scrubbedPoint = null
+                                },
+                                label = { Text(categoryOverlayLabel, style = MaterialTheme.typography.labelSmall) }
                             )
                         }
                     }
 
                     Spacer(Modifier.height(10.dp))
                     NavHistoryChart(
-                        points = rangePoints,
-                        overlaySeries = categoryOverlay,
-                        overlayLabel = "Cat Avg",
+                        points = chartPoints,
+                        overlaySeries = visibleCategoryOverlay,
+                        overlayLabel = categoryOverlayLabel,
                         onScrub = { scrubbedPoint = it }
                     )
                     Spacer(Modifier.height(12.dp))
-                    RangeSelectorRow(selected = selectedRange, onSelect = { selectedRange = it })
+                    RangeSelectorRow(
+                        selected = selectedRange,
+                        onSelect = {
+                            selectedRange = it
+                            scrubbedPoint = null
+                        }
+                    )
 
                     if (fullHistory.size <= 5) {
                         Spacer(Modifier.height(12.dp))

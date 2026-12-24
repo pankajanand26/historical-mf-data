@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.6.4
+          TAG: android-v1.6.5
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.6.4" \
-              --notes "Corrects freefincal capture methodology edge cases (#9): only consecutive calendar months are compounded as monthly returns (a 2-month gap is no longer annualised as one month), capture and 90-day Ulcer Score now return no-data instead of silently falling back to full history when the selected period (e.g. 1Y) is not fully covered by overlapping fund/benchmark history, Ulcer Index includes the baseline month-end of the aligned period, and Capture Ratio shows N/M when downside capture is <= 0% (fund gained in benchmark down-months) instead of a misleading negative ratio. Adds regression tests for missing months, short/sparse overlap, baseline-month Ulcer Index, negative downside capture, and exact-period happy paths. Also includes the shared period-return baseline staleness guard (#5) and Direct/Regular common-period alignment (#6). Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
+              --title "MF Explorer Android v1.6.5" \
+              --notes "Fixes category average overlay timing/staleness bias (#15): peers are now aligned to common month-end NAVs (last NAV per calendar month) from a single consistent window base date instead of base NAVs picked within ±45 days of the target start, and peers missing any month of the window are dropped so the averaged peer set stays constant — removing the look-ahead base, the 65-day stale forward-fill, and per-date subset discontinuities. The overlay requires at least 3 month-ends (no stub on 1M/short windows; the Cat Avg chip hides when unavailable), labels the surviving peer count (e.g. Cat Avg (12 peers)), interpolates tooltip values on the drawn line, trims the fund series to the overlay start while visible, and clears stale scrub state on range/toggle changes. Adds regression tests for differing peer start/end dates, stale/early-in-month peers, daily-data last-in-month selection, interpolation, peer-count labelling, and 1M/3M/1Y range behaviour. Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
           fi

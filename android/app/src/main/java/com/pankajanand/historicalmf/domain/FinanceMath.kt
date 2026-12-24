@@ -694,46 +694,99 @@ object FinanceMath {
     }
 
     /**
-     * Averages normalized peer curves over the target fund's dates, rescaled to the target fund's
-     * starting NAV so it overlays directly on [NavHistoryChart].
+     * Averages normalized peer curves on common month-end NAVs (the last available NAV per
+     * calendar month), rescaled to the target fund's NAV at the window's first month-end so it
+     * overlays directly on [NavHistoryChart].
+     *
+     * Alignment is by calendar month rather than exact date, bounding within-month timing
+     * mismatch to under a month. Peers missing any month of the window are dropped so the
+     * averaged peer set stays constant across the curve. Returns empty when the window has fewer
+     * than three month-ends or no peer covers the whole window.
      */
     fun calculateCategoryAverageOverlay(
         targetPoints: List<NavPoint>,
         peerHistories: List<List<NavPoint>>
-    ): List<NavPoint> {
-        if (targetPoints.size < 2 || peerHistories.isEmpty()) return emptyList()
-        val startDate = targetPoints.first().date
-        val endDate = targetPoints.last().date
-        val startBaseNav = targetPoints.first().nav
-        if (startBaseNav <= 0.0) return emptyList()
+    ): List<NavPoint> =
+        calculateCategoryAverageOverlayDetails(targetPoints, peerHistories)?.points ?: emptyList()
 
-        // Precompute each peer's base NAV at or near startDate (within 45 days)
+    /**
+     * Same as [calculateCategoryAverageOverlay], but also reports how many peers survived the
+     * whole-window coverage check so callers can surface narrow peer sets.
+     */
+    fun calculateCategoryAverageOverlayDetails(
+        targetPoints: List<NavPoint>,
+        peerHistories: List<List<NavPoint>>
+    ): CategoryAverageOverlay? {
+        val targetByMonth = lastNavByYearMonth(targetPoints)
+        if (targetByMonth.size < 3 || peerHistories.isEmpty()) return null
+        val windowMonths = targetByMonth.keys.sorted()
+        val baseMonth = windowMonths.first()
+        val targetBaseNav = targetByMonth.getValue(baseMonth).nav
+        if (targetBaseNav <= 0.0) return null
+
         val usablePeers = peerHistories.mapNotNull { raw ->
-            val sorted = raw.filter { it.nav > 0.0 }.sortedBy { it.date }
-            val basePt = sorted.firstOrNull { !it.date.isBefore(startDate) && ChronoUnit.DAYS.between(startDate, it.date) <= 45L }
-                ?: sorted.lastOrNull { !it.date.isAfter(startDate) && ChronoUnit.DAYS.between(it.date, startDate) <= 45L }
-                ?: return@mapNotNull null
-            if (sorted.last().date.isBefore(endDate.minusDays(45L))) return@mapNotNull null
-            basePt.nav to sorted
+            val peerByMonth = lastNavByYearMonth(raw)
+            if (!peerByMonth.keys.containsAll(windowMonths)) return@mapNotNull null
+            val baseNav = peerByMonth.getValue(baseMonth).nav
+            if (baseNav <= 0.0) return@mapNotNull null
+            baseNav to peerByMonth
         }
-        if (usablePeers.isEmpty()) return emptyList()
+        if (usablePeers.isEmpty()) return null
 
-        val overlay = ArrayList<NavPoint>(targetPoints.size)
-        for (tp in targetPoints) {
-            var sumRatio = 0.0
-            var count = 0
-            for ((peerBase, peerPts) in usablePeers) {
-                val nearest = peerPts.lastOrNull { !it.date.isAfter(tp.date) } ?: continue
-                if (ChronoUnit.DAYS.between(nearest.date, tp.date) <= 65L) {
-                    sumRatio += (nearest.nav / peerBase)
-                    count++
-                }
+        val overlay = ArrayList<NavPoint>(windowMonths.size)
+        for (month in windowMonths) {
+            val ratioSum = usablePeers.sumOf { (baseNav, peerByMonth) ->
+                peerByMonth.getValue(month).nav / baseNav
             }
-            if (count > 0) {
-                overlay.add(NavPoint(tp.date, startBaseNav * (sumRatio / count)))
-            }
+            val avgRatio = ratioSum / usablePeers.size.toDouble()
+            overlay.add(NavPoint(targetByMonth.getValue(month).date, targetBaseNav * avgRatio))
         }
-        return if (overlay.size >= 2) overlay else emptyList()
+        if (overlay.size < 2) return null
+        return CategoryAverageOverlay(points = overlay, peerCount = usablePeers.size)
+    }
+
+    /**
+     * Restricts charted fund points to start where [overlay] starts, so both curves cover the
+     * same period when the month-end overlay is visible. Returns [points] unchanged when there is
+     * no overlay or trimming would leave fewer than two points.
+     */
+    fun trimChartPointsToOverlayStart(
+        points: List<NavPoint>,
+        overlay: List<NavPoint>?
+    ): List<NavPoint> {
+        if (overlay.isNullOrEmpty()) return points
+        val startDate = overlay.minOf { it.date }
+        val trimmed = points.filter { !it.date.isBefore(startDate) }
+        return if (trimmed.size >= 2) trimmed else points
+    }
+
+    /**
+     * Linearly interpolates a NAV series at [date] between its bracketing points, so chart
+     * tooltips match the plotted line. Returns null when [date] is outside the series range.
+     * Duplicate dates keep the last NAV, matching the final plotted value at that date.
+     */
+    fun interpolateNavAtDate(points: List<NavPoint>, date: LocalDate): Double? {
+        if (points.isEmpty()) return null
+        val series = points.sortedBy { it.date }.associateBy { it.date }.values.toList()
+        if (date.isBefore(series.first().date) || date.isAfter(series.last().date)) return null
+        if (date == series.first().date) return series.first().nav
+        if (date == series.last().date) return series.last().nav
+        for (i in 1 until series.size) {
+            val left = series[i - 1]
+            val right = series[i]
+            if (date.isAfter(right.date)) continue
+            val spanDays = ChronoUnit.DAYS.between(left.date, right.date)
+            val elapsedDays = ChronoUnit.DAYS.between(left.date, date)
+            val fraction = elapsedDays.toDouble() / spanDays.toDouble()
+            return left.nav + (right.nav - left.nav) * fraction
+        }
+        return series.last().nav
+    }
+
+    fun formatCategoryOverlayLabel(peerCount: Int?): String = when {
+        peerCount == null || peerCount <= 0 -> "Cat Avg"
+        peerCount == 1 -> "Cat Avg (1 peer)"
+        else -> "Cat Avg ($peerCount peers)"
     }
 
     /**

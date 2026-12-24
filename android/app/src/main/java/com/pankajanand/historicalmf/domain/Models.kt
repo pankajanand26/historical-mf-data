@@ -234,6 +234,11 @@ data class CategoryPeerRanking(
     val categoryAvg5Y: Double?
 )
 
+data class CategoryAverageOverlay(
+    val points: List<NavPoint>,
+    val peerCount: Int
+)
+
 data class CashFlow(
     val date: LocalDate,
     val amount: Double // negative for investment outflow, positive for redemption / current value inflow

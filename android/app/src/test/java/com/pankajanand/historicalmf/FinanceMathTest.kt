@@ -1503,4 +1503,345 @@ class FinanceMathTest {
         assertEquals(100.0, us!!.ulcerScorePct, 1e-4)
         assertTrue(us.fundAvgUlcer90d < us.benchAvgUlcer90d)
     }
+
+    @Test
+    fun categoryAverageOverlayAlignsToMonthEndsWithoutLookAheadBase() {
+        // Target starts 2024-01-31; the peer's January NAV is a day earlier (last trading day).
+        // A ±45-day base search skips that point and looks ahead to the February NAV.
+        val target = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0),
+            NavPoint(LocalDate.of(2024, 4, 30), 133.1)
+        )
+        val peer = listOf(
+            NavPoint(LocalDate.of(2024, 1, 30), 200.0),
+            NavPoint(LocalDate.of(2024, 2, 28), 220.0),
+            NavPoint(LocalDate.of(2024, 3, 28), 242.0),
+            NavPoint(LocalDate.of(2024, 4, 29), 266.2)
+        )
+
+        val overlay = FinanceMath.calculateCategoryAverageOverlay(target, listOf(peer))
+
+        assertEquals(4, overlay.size)
+        assertEquals(target.map { it.date }, overlay.map { it.date })
+        target.forEachIndexed { idx, point ->
+            assertEquals(point.nav, overlay[idx].nav, 1e-6)
+        }
+    }
+
+    @Test
+    fun categoryAverageOverlayDropsPeersThatMissAnyWindowMonth() {
+        val target = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0),
+            NavPoint(LocalDate.of(2024, 4, 30), 133.1),
+            NavPoint(LocalDate.of(2024, 5, 31), 146.41)
+        )
+        val fullPeer = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 200.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 240.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 300.0),
+            NavPoint(LocalDate.of(2024, 4, 30), 360.0),
+            NavPoint(LocalDate.of(2024, 5, 31), 420.0)
+        )
+        val lateStartPeer = listOf(
+            NavPoint(LocalDate.of(2024, 2, 29), 500.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 550.0),
+            NavPoint(LocalDate.of(2024, 4, 30), 600.0),
+            NavPoint(LocalDate.of(2024, 5, 31), 650.0)
+        )
+        val staleEndPeer = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 10.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 20.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 30.0),
+            NavPoint(LocalDate.of(2024, 4, 30), 40.0)
+        )
+        val missingMiddleMonthPeer = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 80.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 90.0),
+            NavPoint(LocalDate.of(2024, 4, 30), 110.0),
+            NavPoint(LocalDate.of(2024, 5, 31), 120.0)
+        )
+
+        val overlay = FinanceMath.calculateCategoryAverageOverlay(
+            target,
+            listOf(fullPeer, lateStartPeer, staleEndPeer, missingMiddleMonthPeer)
+        )
+
+        val expectedNavs = listOf(100.0, 120.0, 150.0, 180.0, 210.0)
+        assertEquals(target.size, overlay.size)
+        target.zip(expectedNavs).forEachIndexed { idx, (point, expected) ->
+            assertEquals(point.date, overlay[idx].date)
+            assertEquals(expected, overlay[idx].nav, 1e-6)
+        }
+    }
+
+    @Test
+    fun categoryAverageOverlayReturnsEmptyWhenNoPeerCoversWholeWindow() {
+        val target = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0)
+        )
+        val latePeer = listOf(
+            NavPoint(LocalDate.of(2024, 2, 29), 200.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 220.0)
+        )
+
+        val overlay = FinanceMath.calculateCategoryAverageOverlay(target, listOf(latePeer))
+        assertTrue(overlay.isEmpty())
+    }
+
+    @Test
+    fun categoryAverageOverlayUsesLastNavPerMonthAndWindowBaseOnDailyData() {
+        val target = listOf(
+            NavPoint(LocalDate.of(2024, 1, 5), 95.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 10), 105.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 15), 115.0),
+            NavPoint(LocalDate.of(2024, 3, 29), 121.0),
+            NavPoint(LocalDate.of(2024, 4, 15), 128.0),
+            NavPoint(LocalDate.of(2024, 4, 30), 133.1)
+        )
+        val peer = listOf(
+            NavPoint(LocalDate.of(2023, 12, 15), 150.0),
+            NavPoint(LocalDate.of(2024, 1, 3), 190.0),
+            NavPoint(LocalDate.of(2024, 1, 30), 200.0),
+            NavPoint(LocalDate.of(2024, 2, 5), 215.0),
+            NavPoint(LocalDate.of(2024, 2, 28), 220.0),
+            NavPoint(LocalDate.of(2024, 3, 10), 235.0),
+            NavPoint(LocalDate.of(2024, 3, 30), 242.0),
+            NavPoint(LocalDate.of(2024, 4, 10), 255.0),
+            NavPoint(LocalDate.of(2024, 4, 29), 266.2),
+            NavPoint(LocalDate.of(2024, 5, 15), 280.0)
+        )
+
+        val overlay = FinanceMath.calculateCategoryAverageOverlay(target, listOf(peer))
+
+        assertEquals(
+            listOf(
+                LocalDate.of(2024, 1, 31),
+                LocalDate.of(2024, 2, 29),
+                LocalDate.of(2024, 3, 29),
+                LocalDate.of(2024, 4, 30)
+            ),
+            overlay.map { it.date }
+        )
+        val expectedNavs = listOf(100.0, 110.0, 121.0, 133.1)
+        expectedNavs.forEachIndexed { idx, expected ->
+            assertEquals(expected, overlay[idx].nav, 1e-6)
+        }
+    }
+
+    @Test
+    fun categoryAverageOverlayRequiresAtLeastThreeWindowMonths() {
+        val twoMonthTarget = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0)
+        )
+        val peer = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 200.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 220.0)
+        )
+        assertTrue(FinanceMath.calculateCategoryAverageOverlay(twoMonthTarget, listOf(peer)).isEmpty())
+
+        val oneMonthTarget = listOf(
+            NavPoint(LocalDate.of(2024, 1, 5), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 105.0)
+        )
+        assertTrue(FinanceMath.calculateCategoryAverageOverlay(oneMonthTarget, listOf(peer)).isEmpty())
+    }
+
+    @Test
+    fun interpolateNavAtDateLinearlyBetweenBracketingPoints() {
+        val series = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0)
+        )
+
+        assertEquals(100.0, FinanceMath.interpolateNavAtDate(series, LocalDate.of(2024, 1, 31))!!, 1e-6)
+        assertEquals(110.0, FinanceMath.interpolateNavAtDate(series, LocalDate.of(2024, 2, 29))!!, 1e-6)
+        // 14 of the 29 days from 31 Jan to 29 Feb.
+        assertEquals(104.827586, FinanceMath.interpolateNavAtDate(series, LocalDate.of(2024, 2, 14))!!, 1e-6)
+        assertNull(FinanceMath.interpolateNavAtDate(series, LocalDate.of(2024, 1, 30)))
+        assertNull(FinanceMath.interpolateNavAtDate(series, LocalDate.of(2024, 4, 1)))
+    }
+
+    @Test
+    fun categoryAverageOverlayOnFilteredDailyRangeUsesMonthEndsAndSuppressesOneMonth() {
+        val target = (0..13).flatMap { m ->
+            val month = LocalDate.of(2024, 1, 1).plusMonths(m.toLong())
+            listOf(
+                NavPoint(month.withDayOfMonth(5), 100.0 + m),
+                NavPoint(month.withDayOfMonth(28), 100.0 + m + 0.5)
+            )
+        }
+        val peer = (0..13).flatMap { m ->
+            val month = LocalDate.of(2024, 1, 1).plusMonths(m.toLong())
+            listOf(
+                NavPoint(month.withDayOfMonth(5), 200.0 + m * 2.0),
+                NavPoint(month.withDayOfMonth(28), 200.0 + m * 2.0 + 2.0)
+            )
+        }
+
+        val oneYear = FinanceMath.filterByRange(target, TimeRange.ONE_YEAR)
+        val oneYearOverlay = FinanceMath.calculateCategoryAverageOverlay(oneYear, listOf(peer))
+        assertEquals(13, oneYearOverlay.size)
+        val expectedOneYearDates = (1..13).map { m ->
+            LocalDate.of(2024, 1, 1).plusMonths(m.toLong()).withDayOfMonth(28)
+        }
+        assertEquals(expectedOneYearDates, oneYearOverlay.map { it.date })
+        assertEquals(101.5, oneYearOverlay.first().nav, 1e-6)
+        assertEquals(oneYear.last().date, oneYearOverlay.last().date)
+
+        val threeMonths = FinanceMath.filterByRange(target, TimeRange.THREE_MONTHS)
+        val threeMonthOverlay = FinanceMath.calculateCategoryAverageOverlay(threeMonths, listOf(peer))
+        assertEquals(4, threeMonthOverlay.size)
+        assertEquals(LocalDate.of(2024, 11, 28), threeMonthOverlay.first().date)
+        assertEquals(LocalDate.of(2025, 2, 28), threeMonthOverlay.last().date)
+
+        val oneMonth = FinanceMath.filterByRange(target, TimeRange.ONE_MONTH)
+        assertTrue(FinanceMath.calculateCategoryAverageOverlay(oneMonth, listOf(peer)).isEmpty())
+    }
+
+    @Test
+    fun categoryAverageOverlayUsesPeerLastNavWhenMonthEndsEarlyInMonth() {
+        val target = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0)
+        )
+        val suspendedPeer = listOf(
+            NavPoint(LocalDate.of(2024, 1, 5), 200.0),
+            NavPoint(LocalDate.of(2024, 2, 6), 220.0),
+            NavPoint(LocalDate.of(2024, 3, 7), 242.0)
+        )
+
+        val overlay = FinanceMath.calculateCategoryAverageOverlay(target, listOf(suspendedPeer))
+
+        assertEquals(3, overlay.size)
+        assertEquals(100.0, overlay[0].nav, 1e-6)
+        assertEquals(110.0, overlay[1].nav, 1e-6)
+        assertEquals(121.0, overlay[2].nav, 1e-6)
+    }
+
+    @Test
+    fun categoryAverageOverlayDetailsReportsUsablePeerCount() {
+        val target = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0)
+        )
+        val peerA = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 200.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 220.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 242.0)
+        )
+        val peerB = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 50.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 55.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 60.5)
+        )
+        val incompletePeer = listOf(
+            NavPoint(LocalDate.of(2024, 2, 29), 80.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 88.0)
+        )
+
+        val details = FinanceMath.calculateCategoryAverageOverlayDetails(
+            target,
+            listOf(peerA, peerB, incompletePeer)
+        )
+
+        assertNotNull(details)
+        assertEquals(2, details!!.peerCount)
+        assertEquals(
+            FinanceMath.calculateCategoryAverageOverlay(target, listOf(peerA, peerB, incompletePeer)),
+            details.points
+        )
+        assertNull(
+            FinanceMath.calculateCategoryAverageOverlayDetails(
+                target,
+                listOf(incompletePeer)
+            )
+        )
+    }
+
+    @Test
+    fun trimChartPointsToOverlayStartKeepsMatchingWindow() {
+        val points = listOf(
+            NavPoint(LocalDate.of(2024, 1, 5), 95.0),
+            NavPoint(LocalDate.of(2024, 1, 20), 98.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0)
+        )
+        val overlay = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0)
+        )
+
+        val trimmed = FinanceMath.trimChartPointsToOverlayStart(points, overlay)
+        assertEquals(
+            listOf(LocalDate.of(2024, 1, 31), LocalDate.of(2024, 2, 29), LocalDate.of(2024, 3, 31)),
+            trimmed.map { it.date }
+        )
+        assertEquals(points, FinanceMath.trimChartPointsToOverlayStart(points, null))
+        assertEquals(points, FinanceMath.trimChartPointsToOverlayStart(points, emptyList()))
+
+        val tooLateOverlay = listOf(
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0),
+            NavPoint(LocalDate.of(2024, 4, 30), 130.0)
+        )
+        assertEquals(points, FinanceMath.trimChartPointsToOverlayStart(points, tooLateOverlay))
+    }
+
+    @Test
+    fun interpolateNavAtDateHandlesUnsortedDuplicateAndShortSeries() {
+        val unsorted = listOf(
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0)
+        )
+        assertEquals(104.827586, FinanceMath.interpolateNavAtDate(unsorted, LocalDate.of(2024, 2, 14))!!, 1e-6)
+
+        val duplicates = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 1), 200.0),
+            NavPoint(LocalDate.of(2024, 1, 11), 300.0)
+        )
+        assertEquals(200.0, FinanceMath.interpolateNavAtDate(duplicates, LocalDate.of(2024, 1, 1))!!, 1e-6)
+        assertEquals(250.0, FinanceMath.interpolateNavAtDate(duplicates, LocalDate.of(2024, 1, 6))!!, 1e-6)
+
+        assertNull(FinanceMath.interpolateNavAtDate(emptyList(), LocalDate.of(2024, 1, 1)))
+        val single = listOf(NavPoint(LocalDate.of(2024, 1, 1), 100.0))
+        assertEquals(100.0, FinanceMath.interpolateNavAtDate(single, LocalDate.of(2024, 1, 1))!!, 1e-6)
+        assertNull(FinanceMath.interpolateNavAtDate(single, LocalDate.of(2024, 1, 2)))
+
+        val unsortedDuplicates = listOf(
+            NavPoint(LocalDate.of(2024, 1, 11), 250.0),
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 6), 150.0),
+            NavPoint(LocalDate.of(2024, 1, 1), 200.0),
+            NavPoint(LocalDate.of(2024, 1, 11), 300.0),
+            NavPoint(LocalDate.of(2024, 1, 6), 250.0)
+        )
+        assertEquals(200.0, FinanceMath.interpolateNavAtDate(unsortedDuplicates, LocalDate.of(2024, 1, 1))!!, 1e-6)
+        assertEquals(250.0, FinanceMath.interpolateNavAtDate(unsortedDuplicates, LocalDate.of(2024, 1, 6))!!, 1e-6)
+        assertEquals(230.0, FinanceMath.interpolateNavAtDate(unsortedDuplicates, LocalDate.of(2024, 1, 4))!!, 1e-6)
+        assertEquals(300.0, FinanceMath.interpolateNavAtDate(unsortedDuplicates, LocalDate.of(2024, 1, 11))!!, 1e-6)
+    }
+
+    @Test
+    fun formatCategoryOverlayLabelAlwaysShowsPeerCount() {
+        assertEquals("Cat Avg", FinanceMath.formatCategoryOverlayLabel(null))
+        assertEquals("Cat Avg", FinanceMath.formatCategoryOverlayLabel(0))
+        assertEquals("Cat Avg (1 peer)", FinanceMath.formatCategoryOverlayLabel(1))
+        assertEquals("Cat Avg (2 peers)", FinanceMath.formatCategoryOverlayLabel(2))
+        assertEquals("Cat Avg (12 peers)", FinanceMath.formatCategoryOverlayLabel(12))
+    }
 }

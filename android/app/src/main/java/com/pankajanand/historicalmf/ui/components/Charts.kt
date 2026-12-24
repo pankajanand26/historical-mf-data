@@ -152,7 +152,7 @@ fun NavHistoryChart(
     points: List<NavPoint>,
     modifier: Modifier = Modifier,
     overlaySeries: List<NavPoint>? = null,
-    overlayLabel: String = "Category Avg",
+    overlayLabel: String = FinanceMath.formatCategoryOverlayLabel(null),
     onScrub: ((NavPoint?) -> Unit)? = null
 ) {
     if (points.size < 2) {
@@ -185,9 +185,6 @@ fun NavHistoryChart(
 
     val validOverlay = remember(overlaySeries) { overlaySeries?.takeIf { it.size >= 2 } }
     val epochs = remember(points) { DoubleArray(points.size) { points[it].date.toEpochDay().toDouble() } }
-    val overlayEpochs = remember(validOverlay) {
-        validOverlay?.let { ov -> DoubleArray(ov.size) { ov[it].date.toEpochDay().toDouble() } }
-    }
     val minEpoch = epochs.first()
     val epochSpan = (epochs.last() - minEpoch).coerceAtLeast(1.0)
 
@@ -353,13 +350,13 @@ fun NavHistoryChart(
                 if (absPct != null) {
                     tipLines.add("Period ${FinanceMath.formatPercent(absPct)}" to onSurface)
                 }
-                if (validOverlay != null && overlayEpochs != null) {
-                    val ovIdx = findNearestEpochIndex(overlayEpochs, epochs[activeIdx])
-                    val ovPt = validOverlay[ovIdx]
-                    val ovY = yFor(ovPt.nav)
-                    drawCircle(color = Color.White, radius = 4.5.dp.toPx(), center = Offset(x, ovY))
-                    drawCircle(color = overlayColor, radius = 3.2.dp.toPx(), center = Offset(x, ovY))
-                    tipLines.add("$overlayLabel ${FinanceMath.formatNav(ovPt.nav)}" to overlayColor)
+                if (validOverlay != null) {
+                    FinanceMath.interpolateNavAtDate(validOverlay, pt.date)?.let { ovNav ->
+                        val ovY = yFor(ovNav)
+                        drawCircle(color = Color.White, radius = 4.5.dp.toPx(), center = Offset(x, ovY))
+                        drawCircle(color = overlayColor, radius = 3.2.dp.toPx(), center = Offset(x, ovY))
+                        tipLines.add("$overlayLabel ${FinanceMath.formatNav(ovNav)}" to overlayColor)
+                    }
                 }
 
                 drawCircle(color = Color.White, radius = 6.dp.toPx(), center = Offset(x, y))
