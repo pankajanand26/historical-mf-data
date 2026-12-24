@@ -1,0 +1,131 @@
+package com.pankajanand.historicalmf.data
+
+import com.pankajanand.historicalmf.domain.AllocationSlice
+import com.pankajanand.historicalmf.domain.CashFlow
+import com.pankajanand.historicalmf.domain.FinanceMath
+import com.pankajanand.historicalmf.domain.HoldingSummary
+import com.pankajanand.historicalmf.domain.PortfolioMath
+import com.pankajanand.historicalmf.domain.PortfolioSummary
+import com.pankajanand.historicalmf.domain.PortfolioTransaction
+import com.pankajanand.historicalmf.domain.Scheme
+import java.time.LocalDate
+
+/**
+ * Full portfolio summary calculation over persisted transactions and scheme metadata.
+ * Extracted from MfRepository so it can be integration-tested without Android SQLite.
+ */
+internal fun buildPortfolioSummary(
+    transactions: List<PortfolioTransaction>,
+    schemeForCode: (Int) -> Scheme?,
+    today: LocalDate = LocalDate.now()
+): PortfolioSummary {
+    val txs = transactions.sortedWith(compareBy({ it.date }, { it.id }))
+    if (txs.isEmpty()) return PortfolioSummary()
+
+    val grouped = txs.groupBy { it.schemeCode }
+    val holdings = mutableListOf<HoldingSummary>()
+    val portfolioCashFlows = mutableListOf<CashFlow>()
+    var totalRealized = 0.0
+    var totalDividendIncome = 0.0
+    var totalBonusUnits = 0.0
+
+    for ((code, schemeTxs) in grouped) {
+        val scheme = schemeForCode(code)
+        val performance = PortfolioMath.computeSchemePerformance(schemeTxs)
+        val unitsHeld = performance.unitsHeld
+        val avgCostNav = performance.avgCostNav
+        val realizedForScheme = performance.realizedPnl
+        portfolioCashFlows.addAll(performance.cashFlows)
+
+        totalRealized += realizedForScheme
+        totalDividendIncome += performance.dividendIncome
+        totalBonusUnits += performance.bonusUnits
+
+        if (unitsHeld > PortfolioMath.UNIT_EPSILON) {
+            val latestNav = scheme?.latestNav ?: PortfolioMath.latestTradeNav(schemeTxs) ?: 0.0
+            val prevNav = scheme?.prevNav
+            val currentVal = unitsHeld * latestNav
+            val investedVal = unitsHeld * avgCostNav
+            val unrealized = currentVal - investedVal
+            val unrealizedPct = if (investedVal > 0) (unrealized / investedVal) * 100.0 else 0.0
+            val dayChange = if (prevNav != null && prevNav > 0) unitsHeld * (latestNav - prevNav) else 0.0
+
+            val valuationDate = scheme?.latestDate?.let {
+                try { LocalDate.parse(it) } catch (_: Exception) { today }
+            } ?: today
+
+            val flowsWithCurrent = performance.cashFlows + CashFlow(valuationDate, currentVal)
+            val xirr = FinanceMath.calculateXirr(flowsWithCurrent)
+
+            holdings.add(
+                HoldingSummary(
+                    schemeCode = code,
+                    schemeName = scheme?.schemeName ?: "Scheme #$code",
+                    amc = scheme?.shortAmc ?: "Other AMC",
+                    category = scheme?.shortCategory ?: "Other",
+                    unitsHeld = unitsHeld,
+                    avgBuyNav = avgCostNav,
+                    latestNav = latestNav,
+                    prevNav = prevNav,
+                    latestDate = scheme?.latestDate,
+                    investedValue = investedVal,
+                    currentValue = currentVal,
+                    unrealizedPnl = unrealized,
+                    unrealizedPnlPercent = unrealizedPct,
+                    realizedPnl = realizedForScheme,
+                    dayChangeValue = dayChange,
+                    xirrPercent = xirr,
+                    optionType = scheme?.optionType ?: "",
+                    dividendIncome = performance.dividendIncome,
+                    bonusUnits = performance.bonusUnits
+                )
+            )
+        }
+    }
+
+    val totalInvested = holdings.sumOf { it.investedValue }
+    val totalCurrent = holdings.sumOf { it.currentValue }
+    val totalUnrealized = totalCurrent - totalInvested
+    val totalUnrealizedPct = if (totalInvested > 0) (totalUnrealized / totalInvested) * 100.0 else 0.0
+    val totalDayChange = holdings.sumOf { it.dayChangeValue }
+    val prevTotalVal = totalCurrent - totalDayChange
+    val totalDayChangePct = if (prevTotalVal > 0) (totalDayChange / prevTotalVal) * 100.0 else 0.0
+
+    val allFlowsWithCurrent = if (totalCurrent > 0) {
+        portfolioCashFlows + CashFlow(today, totalCurrent)
+    } else {
+        portfolioCashFlows
+    }
+    val portfolioXirr = FinanceMath.calculateXirr(allFlowsWithCurrent)
+
+    return PortfolioSummary(
+        totalInvested = totalInvested,
+        currentValue = totalCurrent,
+        unrealizedPnl = totalUnrealized,
+        unrealizedPnlPercent = totalUnrealizedPct,
+        realizedPnl = totalRealized,
+        dayChangeValue = totalDayChange,
+        dayChangePercent = totalDayChangePct,
+        xirrPercent = portfolioXirr,
+        dividendIncome = totalDividendIncome,
+        bonusUnits = totalBonusUnits,
+        holdings = holdings.sortedByDescending { it.currentValue },
+        categoryAllocation = buildAllocation(holdings, totalCurrent) { it.category },
+        amcAllocation = buildAllocation(holdings, totalCurrent) { it.amc }
+    )
+}
+
+private fun buildAllocation(
+    holdings: List<HoldingSummary>,
+    totalCurrent: Double,
+    keySelector: (HoldingSummary) -> String
+): List<AllocationSlice> {
+    if (totalCurrent <= 0) return emptyList()
+    return holdings
+        .groupBy(keySelector)
+        .map { (k, list) ->
+            val v = list.sumOf { it.currentValue }
+            AllocationSlice(label = k, value = v, percent = (v / totalCurrent) * 100.0)
+        }
+        .sortedByDescending { it.value }
+}

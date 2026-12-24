@@ -10,10 +10,73 @@ import com.pankajanand.historicalmf.domain.ParsedNavRecord
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
 import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.SchemeFilter
-import com.pankajanand.historicalmf.domain.SortOption
 import com.pankajanand.historicalmf.domain.TxType
 import java.io.File
 import java.time.LocalDate
+
+/** Complete schema applied by [MfDatabaseHelper.onCreate]; shared with DB-level SQL tests. */
+internal val DATABASE_SCHEMA_SQL: List<String> = listOf(
+    """
+    CREATE TABLE IF NOT EXISTS scheme_data (
+        scheme_code INTEGER PRIMARY KEY,
+        scheme_name TEXT NOT NULL,
+        amc TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        plan TEXT NOT NULL DEFAULT 'Other',
+        option_type TEXT NOT NULL DEFAULT 'Other',
+        isin_payout TEXT NOT NULL DEFAULT '',
+        isin_reinvestment TEXT NOT NULL DEFAULT '',
+        latest_nav REAL,
+        latest_date TEXT,
+        prev_nav REAL
+    )
+    """.trimIndent(),
+    """
+    CREATE TABLE IF NOT EXISTS nav_data (
+        scheme_code INTEGER NOT NULL,
+        date TEXT NOT NULL,
+        nav REAL NOT NULL,
+        PRIMARY KEY (scheme_code, date)
+    )
+    """.trimIndent(),
+    """
+    CREATE TABLE IF NOT EXISTS watchlist (
+        scheme_code INTEGER PRIMARY KEY,
+        added_at INTEGER NOT NULL
+    )
+    """.trimIndent(),
+    """
+    CREATE TABLE IF NOT EXISTS compare_list (
+        scheme_code INTEGER PRIMARY KEY,
+        added_at INTEGER NOT NULL
+    )
+    """.trimIndent(),
+    """
+    CREATE TABLE IF NOT EXISTS portfolio_transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        scheme_code INTEGER NOT NULL,
+        tx_type TEXT NOT NULL,
+        date TEXT NOT NULL,
+        amount REAL NOT NULL,
+        nav REAL NOT NULL,
+        units REAL NOT NULL,
+        notes TEXT NOT NULL DEFAULT ''
+    )
+    """.trimIndent(),
+    """
+    CREATE TABLE IF NOT EXISTS sync_metadata (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )
+    """.trimIndent(),
+    "CREATE INDEX IF NOT EXISTS idx_scheme_name ON scheme_data(scheme_name)",
+    "CREATE INDEX IF NOT EXISTS idx_scheme_amc ON scheme_data(amc)",
+    "CREATE INDEX IF NOT EXISTS idx_scheme_category ON scheme_data(category)",
+    "CREATE INDEX IF NOT EXISTS idx_scheme_isin_p ON scheme_data(isin_payout)",
+    "CREATE INDEX IF NOT EXISTS idx_scheme_isin_r ON scheme_data(isin_reinvestment)",
+    "CREATE INDEX IF NOT EXISTS idx_nav_code_date ON nav_data(scheme_code, date)",
+    "CREATE INDEX IF NOT EXISTS idx_tx_scheme ON portfolio_transactions(scheme_code, date)"
+)
 
 class MfDatabaseHelper(private val context: Context) :
     SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION), PortfolioTransactionStore {
@@ -24,79 +87,7 @@ class MfDatabaseHelper(private val context: Context) :
     }
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS scheme_data (
-                scheme_code INTEGER PRIMARY KEY,
-                scheme_name TEXT NOT NULL,
-                amc TEXT NOT NULL DEFAULT '',
-                category TEXT NOT NULL DEFAULT '',
-                plan TEXT NOT NULL DEFAULT 'Other',
-                option_type TEXT NOT NULL DEFAULT 'Other',
-                isin_payout TEXT NOT NULL DEFAULT '',
-                isin_reinvestment TEXT NOT NULL DEFAULT '',
-                latest_nav REAL,
-                latest_date TEXT,
-                prev_nav REAL
-            )
-            """.trimIndent()
-        )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS nav_data (
-                scheme_code INTEGER NOT NULL,
-                date TEXT NOT NULL,
-                nav REAL NOT NULL,
-                PRIMARY KEY (scheme_code, date)
-            )
-            """.trimIndent()
-        )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS watchlist (
-                scheme_code INTEGER PRIMARY KEY,
-                added_at INTEGER NOT NULL
-            )
-            """.trimIndent()
-        )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS compare_list (
-                scheme_code INTEGER PRIMARY KEY,
-                added_at INTEGER NOT NULL
-            )
-            """.trimIndent()
-        )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS portfolio_transactions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                scheme_code INTEGER NOT NULL,
-                tx_type TEXT NOT NULL,
-                date TEXT NOT NULL,
-                amount REAL NOT NULL,
-                nav REAL NOT NULL,
-                units REAL NOT NULL,
-                notes TEXT NOT NULL DEFAULT ''
-            )
-            """.trimIndent()
-        )
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS sync_metadata (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            )
-            """.trimIndent()
-        )
-
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_scheme_name ON scheme_data(scheme_name)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_scheme_amc ON scheme_data(amc)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_scheme_category ON scheme_data(category)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_scheme_isin_p ON scheme_data(isin_payout)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_scheme_isin_r ON scheme_data(isin_reinvestment)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_nav_code_date ON nav_data(scheme_code, date)")
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tx_scheme ON portfolio_transactions(scheme_code, date)")
+        for (sql in DATABASE_SCHEMA_SQL) db.execSQL(sql)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -280,84 +271,25 @@ class MfDatabaseHelper(private val context: Context) :
         }
     }
 
-    private fun buildFilterWhere(filter: SchemeFilter): Pair<String, Array<String>> {
-        val whereClauses = mutableListOf<String>()
-        val args = mutableListOf<String>()
-
-        val q = filter.query.trim()
-        if (q.isNotEmpty()) {
-            val like = "%$q%"
-            whereClauses.add(
-                "(s.scheme_name LIKE ? OR CAST(s.scheme_code AS TEXT) LIKE ? OR s.isin_payout LIKE ? OR s.isin_reinvestment LIKE ? OR s.amc LIKE ? OR s.category LIKE ?)"
-            )
-            repeat(6) { args.add(like) }
-        }
-        if (filter.plan != "All") {
-            whereClauses.add("s.plan = ?")
-            args.add(filter.plan)
-        }
-        if (filter.optionType != "All") {
-            whereClauses.add("LOWER(TRIM(s.option_type)) = LOWER(TRIM(?))")
-            args.add(filter.optionType)
-        }
-        if (filter.sort == SortOption.DAY_CHANGE_DESC || filter.sort == SortOption.DAY_CHANGE_ASC) {
-            // 1D ranks are Growth-only (labelled "· Growth"): an IDCW NAV drop on a
-            // payout date (or Bonus drop on a bonus issue) is not an investor loss.
-            whereClauses.add("LOWER(TRIM(s.option_type)) = 'growth'")
-        }
-        if (filter.sebiGroup != null || filter.category != "All") {
-            val allRaw = getDistinctCategories()
-            val matched = com.pankajanand.historicalmf.domain.SebiCategories.matchingRawCategories(
-                allRawCategories = allRaw,
-                sebiCategoryName = filter.category,
-                sebiGroup = filter.sebiGroup
-            )
-            if (matched.isEmpty()) {
-                whereClauses.add("1 = 0")
-            } else {
-                val placeholders = matched.joinToString(",") { "?" }
-                whereClauses.add("s.category IN ($placeholders)")
-                args.addAll(matched)
-            }
-        }
-        if (filter.amc != "All") {
-            whereClauses.add("s.amc = ?")
-            args.add(filter.amc)
-        }
-
-        val whereSql = if (whereClauses.isEmpty()) "" else "WHERE " + whereClauses.joinToString(" AND ")
-        return whereSql to args.toTypedArray()
+    private fun matchedCategoriesFor(filter: SchemeFilter): List<String> {
+        if (filter.sebiGroup == null && filter.category == "All") return emptyList()
+        return com.pankajanand.historicalmf.domain.SebiCategories.matchingRawCategories(
+            allRawCategories = getDistinctCategories(),
+            sebiCategoryName = filter.category,
+            sebiGroup = filter.sebiGroup
+        )
     }
 
     fun countSchemes(filter: SchemeFilter): Int {
-        val (whereSql, args) = buildFilterWhere(filter)
-        val navJoinSql = buildNavHistoryJoinSql(filter)
-        return readableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM scheme_data s $navJoinSql $whereSql",
-            args
-        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        val (sql, args) = buildSchemeCountQuery(filter, matchedCategoriesFor(filter))
+        return readableDatabase.rawQuery(sql, args).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
     }
 
     fun searchSchemes(filter: SchemeFilter, limit: Int = 100, offset: Int = 0): List<Scheme> {
         val db = readableDatabase
-        val (whereSql, args) = buildFilterWhere(filter)
-        val navJoinSql = buildNavHistoryJoinSql(filter)
-        val orderSql = buildSchemeOrderSql(filter)
-
-        val sql = """
-            SELECT s.scheme_code, s.scheme_name, s.amc, s.category, s.plan, s.option_type,
-                   s.isin_payout, s.isin_reinvestment, s.latest_nav, s.latest_date, s.prev_nav,
-                   CASE WHEN w.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_watch,
-                   CASE WHEN c.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_comp
-            FROM scheme_data s
-            $navJoinSql
-            LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
-            LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
-            $whereSql
-            ORDER BY $orderSql
-            LIMIT $limit OFFSET $offset
-        """.trimIndent()
-
+        val (sql, args) = buildSchemeSearchQuery(filter, limit, offset, matchedCategoriesFor(filter))
         return db.rawQuery(sql, args).use { cursor ->
             val result = mutableListOf<Scheme>()
             while (cursor.moveToNext()) {

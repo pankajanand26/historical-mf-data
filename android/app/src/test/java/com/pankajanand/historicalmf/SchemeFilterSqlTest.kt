@@ -1,6 +1,7 @@
 package com.pankajanand.historicalmf
 
 import com.pankajanand.historicalmf.data.buildNavHistoryJoinSql
+import com.pankajanand.historicalmf.data.buildPickerSchemeFilter
 import com.pankajanand.historicalmf.data.buildSchemeOrderSql
 import com.pankajanand.historicalmf.domain.SchemeFilter
 import com.pankajanand.historicalmf.domain.SortOption
@@ -47,6 +48,25 @@ class SchemeFilterSqlTest {
             "COALESCE(nc.cnt, 0) DESC, s.scheme_name ASC, s.scheme_code ASC",
             buildSchemeOrderSql(filter)
         )
+    }
+
+    @Test
+    fun pickerFilterAppliesHistoryThresholdAndBlankOnlyHistoryOrdering() {
+        val blank = buildPickerSchemeFilter(query = "", withHistoryOnly = true, growthOnly = true)
+        assertEquals("", blank.query)
+        assertEquals("Growth", blank.optionType)
+        assertEquals(12, blank.minNavPoints)
+        assertEquals(true, blank.sortByNavPointsDesc)
+
+        val typed = buildPickerSchemeFilter(query = "hdfc", withHistoryOnly = true, growthOnly = false)
+        assertEquals("hdfc", typed.query)
+        assertEquals("All", typed.optionType)
+        assertEquals(12, typed.minNavPoints)
+        assertEquals(false, typed.sortByNavPointsDesc)
+
+        val all = buildPickerSchemeFilter(query = "", withHistoryOnly = false, growthOnly = false)
+        assertEquals(null, all.minNavPoints)
+        assertEquals(false, all.sortByNavPointsDesc)
     }
 
     @Test

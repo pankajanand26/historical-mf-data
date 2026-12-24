@@ -5,20 +5,15 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.StatFs
-import com.pankajanand.historicalmf.domain.AllocationSlice
-import com.pankajanand.historicalmf.domain.CashFlow
 import com.pankajanand.historicalmf.domain.DbStats
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.GitHubReleaseInfo
-import com.pankajanand.historicalmf.domain.HoldingSummary
 import com.pankajanand.historicalmf.domain.MarketSnapshot
 import com.pankajanand.historicalmf.domain.NavPoint
-import com.pankajanand.historicalmf.domain.PortfolioMath
 import com.pankajanand.historicalmf.domain.PortfolioSummary
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
 import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.SchemeFilter
-import com.pankajanand.historicalmf.domain.SortOption
 import com.pankajanand.historicalmf.domain.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -84,35 +79,19 @@ class MfRepository(private val context: Context) {
      */
     suspend fun ensureSeedLoaded() = withContext(Dispatchers.IO) {
         loadThemePreference()
-        val needsSeed = !dbHelper.isSeeded()
-        val needsFullCatalog = dbHelper.getMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED) != "true"
-        val needsOptionFix = dbHelper.getMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED) != "true"
-        val needsOptionFixV3 = dbHelper.getMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED_V3) != "true"
-        if (needsSeed || needsFullCatalog || needsOptionFix || needsOptionFixV3) {
-            if (needsSeed || needsFullCatalog) {
-                loadAssetCsv("seed_nav.csv")
-                dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
-                loadAssetCsv("catalog_latest.csv")
-                dbHelper.setMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED, "true")
-            } else {
-                // One-time repair of option_type values stored by the pre-fix classifier
-                // (e.g. Bonus plans of "Growth"-named funds stored as Growth, and Growth
-                // plans of "Dividend Yield" funds stored as IDCW). Upserting the bundled
-                // catalog overwrites option_type without clearing synced NAV history.
-                loadAssetCsv("catalog_latest.csv")
-            }
-            dbHelper.setMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED, "true")
-            dbHelper.setMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED_V3, "true")
-            dbHelper.refreshLatestNavForAllSchemes()
-            dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Catalog (9,240+ funds, 2006–2026 seed) — Sync GitHub Release for all history")
-            dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
-            notifyChanged()
-        }
-        // Prune legacy non-Growth compare entries only AFTER any catalog repair reload
-        // above: entries misstored as IDCW pre-fix may be Growth again after repair and
-        // must not be deleted before they become valid. Growth-only compare queries hide
-        // true non-Growth rows, so pruning here (and every startup) prevents stranding.
-        dbHelper.pruneNonGrowthCompareEntries()
+        ensureSeedCatalogLoaded(
+            backend = object : SeedCatalogBackend {
+                override fun isSeeded(): Boolean = dbHelper.isSeeded()
+                override fun getMeta(key: String): String? = dbHelper.getMeta(key)
+                override fun setMeta(key: String, value: String) = dbHelper.setMeta(key, value)
+                override fun loadSeedCsv(): Int = loadAssetCsv("seed_nav.csv")
+                override fun loadCatalogCsv(): Int = loadAssetCsv("catalog_latest.csv")
+                override fun refreshLatestNavForAllSchemes() = dbHelper.refreshLatestNavForAllSchemes()
+                override fun pruneNonGrowthCompareEntries() = dbHelper.pruneNonGrowthCompareEntries()
+                override fun notifyChanged() = this@MfRepository.notifyChanged()
+            },
+            nowTimestamp = ::nowTimestamp
+        )
     }
 
     private fun loadAssetCsv(assetName: String): Int {
@@ -168,24 +147,11 @@ class MfRepository(private val context: Context) {
             } else {
                 null
             }
-        val prefiltered = catalog.filter { s ->
-            (filter.plan == "All" || s.plan == filter.plan) &&
-                (filter.optionType == "All" ||
-                    s.optionType.trim().equals(filter.optionType.trim(), ignoreCase = true)) &&
-                // 1D gainers/losers are Growth-only, mirroring the SQL path, so IDCW
-                // payout-day NAV drops never rank as losses.
-                (filter.sort != SortOption.DAY_CHANGE_DESC && filter.sort != SortOption.DAY_CHANGE_ASC ||
-                    s.optionType.trim().equals("Growth", ignoreCase = true)) &&
-                (minPoints == null || (navCounts[s.schemeCode] ?: 0) >= minPoints) &&
-                (matchedCategories == null || s.category in matchedCategories) &&
-                (filter.amc == "All" || s.amc == filter.amc)
-        }
-        val ranked = com.pankajanand.historicalmf.domain.FuzzySearch.filterAndRank(
-            schemes = prefiltered,
-            rawQuery = filter.query,
-            sort = filter.sort,
+        val ranked = filterFuzzyCatalog(
+            catalog = catalog,
+            filter = filter,
             navCounts = navCounts,
-            sortByHistoryDesc = filter.sortByNavPointsDesc
+            matchedCategories = matchedCategories
         )
         cachedFilterKey = key
         cachedFuzzyResults = ranked
@@ -594,116 +560,10 @@ class MfRepository(private val context: Context) {
         }
 
     suspend fun computePortfolioSummary(): PortfolioSummary = withContext(Dispatchers.IO) {
-        val txs = dbHelper.getAllTransactions().sortedWith(compareBy({ it.date }, { it.id }))
-        if (txs.isEmpty()) return@withContext PortfolioSummary()
-
-        val grouped = txs.groupBy { it.schemeCode }
-        val holdings = mutableListOf<HoldingSummary>()
-        val portfolioCashFlows = mutableListOf<CashFlow>()
-        var totalRealized = 0.0
-        var totalDividendIncome = 0.0
-        var totalBonusUnits = 0.0
-        val today = LocalDate.now()
-
-        for ((code, schemeTxs) in grouped) {
-            val scheme = dbHelper.getSchemeByCode(code)
-            val performance = PortfolioMath.computeSchemePerformance(schemeTxs)
-            val unitsHeld = performance.unitsHeld
-            val avgCostNav = performance.avgCostNav
-            val realizedForScheme = performance.realizedPnl
-            portfolioCashFlows.addAll(performance.cashFlows)
-
-            totalRealized += realizedForScheme
-            totalDividendIncome += performance.dividendIncome
-            totalBonusUnits += performance.bonusUnits
-
-            if (unitsHeld > PortfolioMath.UNIT_EPSILON) {
-                val latestNav = scheme?.latestNav ?: PortfolioMath.latestTradeNav(schemeTxs) ?: 0.0
-                val prevNav = scheme?.prevNav
-                val currentVal = unitsHeld * latestNav
-                val investedVal = unitsHeld * avgCostNav
-                val unrealized = currentVal - investedVal
-                val unrealizedPct = if (investedVal > 0) (unrealized / investedVal) * 100.0 else 0.0
-                val dayChange = if (prevNav != null && prevNav > 0) unitsHeld * (latestNav - prevNav) else 0.0
-
-                val valuationDate = scheme?.latestDate?.let {
-                    try { LocalDate.parse(it) } catch (_: Exception) { today }
-                } ?: today
-
-                val flowsWithCurrent = performance.cashFlows + CashFlow(valuationDate, currentVal)
-                val xirr = FinanceMath.calculateXirr(flowsWithCurrent)
-
-                holdings.add(
-                    HoldingSummary(
-                        schemeCode = code,
-                        schemeName = scheme?.schemeName ?: "Scheme #$code",
-                        amc = scheme?.shortAmc ?: "Other AMC",
-                        category = scheme?.shortCategory ?: "Other",
-                        unitsHeld = unitsHeld,
-                        avgBuyNav = avgCostNav,
-                        latestNav = latestNav,
-                        prevNav = prevNav,
-                        latestDate = scheme?.latestDate,
-                        investedValue = investedVal,
-                        currentValue = currentVal,
-                        unrealizedPnl = unrealized,
-                        unrealizedPnlPercent = unrealizedPct,
-                        realizedPnl = realizedForScheme,
-                        dayChangeValue = dayChange,
-                        xirrPercent = xirr,
-                        optionType = scheme?.optionType ?: "",
-                        dividendIncome = performance.dividendIncome,
-                        bonusUnits = performance.bonusUnits
-                    )
-                )
-            }
-        }
-
-        val totalInvested = holdings.sumOf { it.investedValue }
-        val totalCurrent = holdings.sumOf { it.currentValue }
-        val totalUnrealized = totalCurrent - totalInvested
-        val totalUnrealizedPct = if (totalInvested > 0) (totalUnrealized / totalInvested) * 100.0 else 0.0
-        val totalDayChange = holdings.sumOf { it.dayChangeValue }
-        val prevTotalVal = totalCurrent - totalDayChange
-        val totalDayChangePct = if (prevTotalVal > 0) (totalDayChange / prevTotalVal) * 100.0 else 0.0
-
-        val allFlowsWithCurrent = if (totalCurrent > 0) {
-            portfolioCashFlows + CashFlow(today, totalCurrent)
-        } else {
-            portfolioCashFlows
-        }
-        val portfolioXirr = FinanceMath.calculateXirr(allFlowsWithCurrent)
-
-        PortfolioSummary(
-            totalInvested = totalInvested,
-            currentValue = totalCurrent,
-            unrealizedPnl = totalUnrealized,
-            unrealizedPnlPercent = totalUnrealizedPct,
-            realizedPnl = totalRealized,
-            dayChangeValue = totalDayChange,
-            dayChangePercent = totalDayChangePct,
-            xirrPercent = portfolioXirr,
-            dividendIncome = totalDividendIncome,
-            bonusUnits = totalBonusUnits,
-            holdings = holdings.sortedByDescending { it.currentValue },
-            categoryAllocation = buildAllocation(holdings, totalCurrent) { it.category },
-            amcAllocation = buildAllocation(holdings, totalCurrent) { it.amc }
+        buildPortfolioSummary(
+            transactions = dbHelper.getAllTransactions(),
+            schemeForCode = dbHelper::getSchemeByCode
         )
-    }
-
-    private fun buildAllocation(
-        holdings: List<HoldingSummary>,
-        totalCurrent: Double,
-        keySelector: (HoldingSummary) -> String
-    ): List<AllocationSlice> {
-        if (totalCurrent <= 0) return emptyList()
-        return holdings
-            .groupBy(keySelector)
-            .map { (k, list) ->
-                val v = list.sumOf { it.currentValue }
-                AllocationSlice(label = k, value = v, percent = (v / totalCurrent) * 100.0)
-            }
-            .sortedByDescending { it.value }
     }
 
     fun exportTransactionsCsv(txs: List<PortfolioTransaction>): String {

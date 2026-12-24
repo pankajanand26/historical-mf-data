@@ -342,10 +342,10 @@ private fun PortfolioHeroCard(summary: PortfolioSummary) {
                     }
                 }
             }
-            if (summary.holdings.any { it.isKnownNonGrowth }) {
+            portfolioBasisNote(summary)?.let { note ->
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "Includes IDCW/Bonus holdings: unrecorded payouts/bonus units are excluded from NAV-price P&L; recorded DIVIDEND/BONUS are shown separately.",
+                    note,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -383,13 +383,9 @@ private fun HoldingCard(holding: HoldingSummary, onClick: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (holding.isKnownNonGrowth) {
+                    holdingBasisLabel(holding)?.let { label ->
                         Text(
-                            if (holding.hasRecordedDistributions) {
-                                "NAV price basis + recorded DIVIDEND/BONUS below"
-                            } else {
-                                "NAV price only — record DIVIDEND/BONUS txns to include payouts & bonus units"
-                            },
+                            label,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -550,12 +546,10 @@ private fun AddTransactionDialog(
                                 if (txType != t) {
                                     txType = t
                                     errorMsg = null
-                                    navText = ""
-                                    unitsText = ""
-                                    amountText = when (t) {
-                                        TxType.BUY, TxType.SELL -> "10000"
-                                        TxType.DIVIDEND, TxType.BONUS -> ""
-                                    }
+                                    val reset = resetTransactionFieldsForType(t)
+                                    amountText = reset.amountText
+                                    navText = reset.navText
+                                    unitsText = reset.unitsText
                                 }
                             },
                             enabled = !isSaving,

@@ -11,6 +11,26 @@ internal sealed interface TransactionFormResult {
     data class Invalid(val message: String) : TransactionFormResult
 }
 
+internal data class TransactionFormReset(
+    val amountText: String,
+    val navText: String,
+    val unitsText: String
+)
+
+/**
+ * Type-specific fields reset whenever the user switches transaction type so stale
+ * amounts/units from a previous type cannot be saved as another transaction type.
+ */
+internal fun resetTransactionFieldsForType(txType: TxType): TransactionFormReset =
+    TransactionFormReset(
+        amountText = when (txType) {
+            TxType.BUY, TxType.SELL -> "10000"
+            TxType.DIVIDEND, TxType.BONUS -> ""
+        },
+        navText = "",
+        unitsText = ""
+    )
+
 private fun String.toFiniteDoubleOrNull(): Double? =
     toDoubleOrNull()?.takeIf { it.isFinite() }
 

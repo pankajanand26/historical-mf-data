@@ -49,7 +49,6 @@ import androidx.compose.ui.window.Dialog
 import com.pankajanand.historicalmf.data.MfRepository
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.Scheme
-import com.pankajanand.historicalmf.domain.SchemeFilter
 import com.pankajanand.historicalmf.domain.TimeRange
 import com.pankajanand.historicalmf.ui.theme.gainBgColor
 import com.pankajanand.historicalmf.ui.theme.gainColor
@@ -345,11 +344,10 @@ fun SchemePickerDialog(
 
     LaunchedEffect(query, withHistoryOnly, growthOnly) {
         if (query.isNotEmpty()) delay(150)
-        val filter = SchemeFilter(
+        val filter = com.pankajanand.historicalmf.data.buildPickerSchemeFilter(
             query = query,
-            optionType = if (growthOnly) "Growth" else "All",
-            minNavPoints = if (withHistoryOnly) 12 else null,
-            sortByNavPointsDesc = withHistoryOnly && query.isBlank()
+            withHistoryOnly = withHistoryOnly,
+            growthOnly = growthOnly
         )
         totalCount = repository.countSchemes(filter)
         results = repository.searchSchemes(filter, limit = 100, offset = 0)

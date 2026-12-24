@@ -6,6 +6,7 @@ import com.pankajanand.historicalmf.ui.screens.TransactionFormResult
 import com.pankajanand.historicalmf.ui.screens.amountTextFor
 import com.pankajanand.historicalmf.ui.screens.deleteTransactionMessage
 import com.pankajanand.historicalmf.ui.screens.parseTransactionForm
+import com.pankajanand.historicalmf.ui.screens.resetTransactionFieldsForType
 import com.pankajanand.historicalmf.ui.screens.unitsTextFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -210,6 +211,22 @@ class TransactionFormTest {
         assertEquals(null, TxType.fromStored(null))
         assertEquals(null, TxType.fromStored("UNKNOWN"))
         assertEquals(null, TxType.fromStored(""))
+    }
+
+    @Test
+    fun switchingTypeResetsStaleFieldsPerType() {
+        for (type in listOf(TxType.BUY, TxType.SELL)) {
+            val reset = resetTransactionFieldsForType(type)
+            assertEquals("10000", reset.amountText)
+            assertEquals("", reset.navText)
+            assertEquals("", reset.unitsText)
+        }
+        for (type in listOf(TxType.DIVIDEND, TxType.BONUS)) {
+            val reset = resetTransactionFieldsForType(type)
+            assertEquals("", reset.amountText)
+            assertEquals("", reset.navText)
+            assertEquals("", reset.unitsText)
+        }
     }
 
     @Test
