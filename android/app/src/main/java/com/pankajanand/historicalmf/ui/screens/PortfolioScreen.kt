@@ -70,6 +70,7 @@ import com.pankajanand.historicalmf.ui.theme.gainBgColor
 import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossBgColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
@@ -250,8 +251,8 @@ fun PortfolioScreen(
                                 tx = tx,
                                 onDelete = {
                                     scope.launch {
-                                        repository.deleteTransaction(tx.id)
-                                        onShowMessage("Transaction deleted")
+                                        val invalidated = repository.deleteTransaction(tx.id)
+                                        onShowMessage(deleteTransactionMessage(invalidated.size))
                                     }
                                 }
                             )
@@ -268,11 +269,12 @@ fun PortfolioScreen(
             initialScheme = preselectedScheme,
             onDismiss = { showAddDialog = false },
             onSave = { tx ->
-                scope.launch {
-                    repository.addTransaction(tx)
+                val error = repository.tryAddTransaction(tx)
+                if (error == null) {
                     showAddDialog = false
                     onShowMessage("${tx.txType.label} transaction saved")
                 }
+                error
             }
         )
     }
@@ -419,8 +421,9 @@ private fun AddTransactionDialog(
     repository: MfRepository,
     initialScheme: Scheme?,
     onDismiss: () -> Unit,
-    onSave: (PortfolioTransaction) -> Unit
+    onSave: suspend (PortfolioTransaction) -> String?
 ) {
+    val scope = rememberCoroutineScope()
     var selectedScheme by remember { mutableStateOf(initialScheme) }
     var txType by remember { mutableStateOf(TxType.BUY) }
     var dateText by remember { mutableStateOf(LocalDate.now().toString()) }
@@ -430,6 +433,7 @@ private fun AddTransactionDialog(
     var notesText by remember { mutableStateOf("") }
     var showPicker by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedScheme?.schemeCode, dateText) {
         val code = selectedScheme?.schemeCode ?: return@LaunchedEffect
@@ -437,20 +441,17 @@ private fun AddTransactionDialog(
         val found = repository.getNavOnOrAfterDate(code, parsedDate)
         if (found != null) {
             navText = String.format(java.util.Locale.ENGLISH, "%.4f", found.second)
-            val amt = amountText.toDoubleOrNull()
-            if (amt != null && found.second > 0) {
-                unitsText = String.format(java.util.Locale.ENGLISH, "%.4f", amt / found.second)
-            }
+            unitsTextFor(amountText, found.second)?.let { unitsText = it }
         }
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         title = { Text("Add Transaction") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedCard(
-                    modifier = Modifier.fillMaxWidth().clickable { showPicker = true },
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = !isSaving) { showPicker = true },
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Row(
@@ -469,12 +470,18 @@ private fun AddTransactionDialog(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TxType.entries.forEach { t ->
-                        FilterChip(selected = txType == t, onClick = { txType = t }, label = { Text(t.label) })
+                        FilterChip(
+                            selected = txType == t,
+                            onClick = { txType = t },
+                            enabled = !isSaving,
+                            label = { Text(t.label) }
+                        )
                     }
                 }
                 OutlinedTextField(
                     value = dateText,
                     onValueChange = { dateText = it },
+                    enabled = !isSaving,
                     label = { Text("Date (YYYY-MM-DD)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -483,12 +490,9 @@ private fun AddTransactionDialog(
                     value = amountText,
                     onValueChange = { txt ->
                         amountText = txt.filter { it.isDigit() || it == '.' }
-                        val amt = amountText.toDoubleOrNull()
-                        val nav = navText.toDoubleOrNull()
-                        if (amt != null && nav != null && nav > 0) {
-                            unitsText = String.format(java.util.Locale.ENGLISH, "%.4f", amt / nav)
-                        }
+                        unitsTextFor(amountText, navText)?.let { unitsText = it }
                     },
+                    enabled = !isSaving,
                     label = { Text("Amount (₹)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -499,12 +503,9 @@ private fun AddTransactionDialog(
                         value = navText,
                         onValueChange = { txt ->
                             navText = txt.filter { it.isDigit() || it == '.' }
-                            val amt = amountText.toDoubleOrNull()
-                            val nav = navText.toDoubleOrNull()
-                            if (amt != null && nav != null && nav > 0) {
-                                unitsText = String.format(java.util.Locale.ENGLISH, "%.4f", amt / nav)
-                            }
+                            unitsTextFor(amountText, navText)?.let { unitsText = it }
                         },
+                        enabled = !isSaving,
                         label = { Text("NAV (₹)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -514,12 +515,9 @@ private fun AddTransactionDialog(
                         value = unitsText,
                         onValueChange = { txt ->
                             unitsText = txt.filter { it.isDigit() || it == '.' }
-                            val u = unitsText.toDoubleOrNull()
-                            val nav = navText.toDoubleOrNull()
-                            if (u != null && nav != null && nav > 0) {
-                                amountText = String.format(java.util.Locale.ENGLISH, "%.2f", u * nav)
-                            }
+                            amountTextFor(unitsText, navText)?.let { amountText = it }
                         },
+                        enabled = !isSaving,
                         label = { Text("Units") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -529,6 +527,7 @@ private fun AddTransactionDialog(
                 OutlinedTextField(
                     value = notesText,
                     onValueChange = { notesText = it },
+                    enabled = !isSaving,
                     label = { Text("Notes (optional)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -539,35 +538,45 @@ private fun AddTransactionDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val s = selectedScheme
-                val date = try { LocalDate.parse(dateText.trim()) } catch (_: Exception) { null }
-                val nav = navText.toDoubleOrNull()
-                val amount = amountText.toDoubleOrNull()
-                val units = unitsText.toDoubleOrNull() ?: if (amount != null && nav != null && nav > 0) amount / nav else null
-                when {
-                    s == null -> errorMsg = "Please choose a mutual fund."
-                    date == null -> errorMsg = "Enter date as YYYY-MM-DD."
-                    nav == null || nav <= 0 -> errorMsg = "Enter a valid NAV."
-                    amount == null || amount <= 0 -> errorMsg = "Enter a valid amount."
-                    units == null || units <= 0 -> errorMsg = "Enter valid units."
-                    else -> onSave(
-                        PortfolioTransaction(
-                            schemeCode = s.schemeCode,
-                            schemeName = s.schemeName,
+            Button(
+                enabled = !isSaving,
+                onClick = {
+                    when (
+                        val result = parseTransactionForm(
+                            scheme = selectedScheme,
                             txType = txType,
-                            date = date,
-                            amount = amount,
-                            nav = nav,
-                            units = units,
-                            notes = notesText.trim()
+                            dateText = dateText,
+                            navText = navText,
+                            amountText = amountText,
+                            unitsText = unitsText,
+                            notesText = notesText
                         )
-                    )
+                    ) {
+                        is TransactionFormResult.Invalid -> errorMsg = result.message
+                        is TransactionFormResult.Valid -> {
+                            errorMsg = null
+                            isSaving = true
+                            scope.launch {
+                                try {
+                                    val saveError = onSave(result.transaction)
+                                    if (saveError != null) {
+                                        errorMsg = saveError
+                                        isSaving = false
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    errorMsg = "Could not save transaction. Please try again."
+                                    isSaving = false
+                                }
+                            }
+                        }
+                    }
                 }
-            }) { Text("Save") }
+            ) { Text("Save") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, enabled = !isSaving) { Text("Cancel") }
         }
     )
 

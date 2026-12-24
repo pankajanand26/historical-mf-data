@@ -1,0 +1,79 @@
+package com.pankajanand.historicalmf.ui.screens
+
+import com.pankajanand.historicalmf.domain.PortfolioTransaction
+import com.pankajanand.historicalmf.domain.Scheme
+import com.pankajanand.historicalmf.domain.TxType
+import java.time.LocalDate
+import java.util.Locale
+
+internal sealed interface TransactionFormResult {
+    data class Valid(val transaction: PortfolioTransaction) : TransactionFormResult
+    data class Invalid(val message: String) : TransactionFormResult
+}
+
+private fun String.toFiniteDoubleOrNull(): Double? =
+    toDoubleOrNull()?.takeIf { it.isFinite() }
+
+internal fun parseTransactionForm(
+    scheme: Scheme?,
+    txType: TxType,
+    dateText: String,
+    navText: String,
+    amountText: String,
+    unitsText: String,
+    notesText: String
+): TransactionFormResult {
+    val date = try { LocalDate.parse(dateText.trim()) } catch (_: Exception) { null }
+    val nav = navText.toFiniteDoubleOrNull()
+    val amount = amountText.toFiniteDoubleOrNull()
+    val units = unitsText.toFiniteDoubleOrNull()
+        ?: if (amount != null && nav != null && nav > 0) amount / nav else null
+    return when {
+        scheme == null -> TransactionFormResult.Invalid("Please choose a mutual fund.")
+        date == null -> TransactionFormResult.Invalid("Enter date as YYYY-MM-DD.")
+        nav == null || nav <= 0 -> TransactionFormResult.Invalid("Enter a valid NAV.")
+        amount == null || amount <= 0 -> TransactionFormResult.Invalid("Enter a valid amount.")
+        units == null || !units.isFinite() || units <= 0 -> TransactionFormResult.Invalid("Enter valid units.")
+        else -> TransactionFormResult.Valid(
+            PortfolioTransaction(
+                schemeCode = scheme.schemeCode,
+                schemeName = scheme.schemeName,
+                txType = txType,
+                date = date,
+                amount = amount,
+                nav = nav,
+                units = units,
+                notes = notesText.trim()
+            )
+        )
+    }
+}
+
+internal fun unitsTextFor(amountText: String, navText: String): String? {
+    val nav = navText.toFiniteDoubleOrNull() ?: return null
+    return unitsTextFor(amountText, nav)
+}
+
+internal fun unitsTextFor(amountText: String, nav: Double): String? {
+    val amount = amountText.toFiniteDoubleOrNull() ?: return null
+    if (!nav.isFinite() || nav <= 0) return null
+    val units = amount / nav
+    if (!units.isFinite()) return null
+    return String.format(Locale.ENGLISH, "%.4f", units)
+}
+
+internal fun amountTextFor(unitsText: String, navText: String): String? {
+    val units = unitsText.toFiniteDoubleOrNull() ?: return null
+    val nav = navText.toFiniteDoubleOrNull() ?: return null
+    if (nav <= 0) return null
+    val amount = units * nav
+    if (!amount.isFinite()) return null
+    return String.format(Locale.ENGLISH, "%.2f", amount)
+}
+
+internal fun deleteTransactionMessage(invalidatedSellCount: Int): String =
+    if (invalidatedSellCount == 0) {
+        "Transaction deleted"
+    } else {
+        "Transaction deleted. $invalidatedSellCount later SELL(s) now exceed units held and will be ignored in calculations."
+    }

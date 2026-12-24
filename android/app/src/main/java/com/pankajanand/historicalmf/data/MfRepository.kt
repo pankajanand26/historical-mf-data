@@ -13,12 +13,12 @@ import com.pankajanand.historicalmf.domain.GitHubReleaseInfo
 import com.pankajanand.historicalmf.domain.HoldingSummary
 import com.pankajanand.historicalmf.domain.MarketSnapshot
 import com.pankajanand.historicalmf.domain.NavPoint
+import com.pankajanand.historicalmf.domain.PortfolioMath
 import com.pankajanand.historicalmf.domain.PortfolioSummary
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
 import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.SchemeFilter
 import com.pankajanand.historicalmf.domain.ThemeMode
-import com.pankajanand.historicalmf.domain.TxType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +34,8 @@ class MfRepository(private val context: Context) {
 
     val dbHelper = MfDatabaseHelper(context)
     val syncService = MfSyncService()
+
+    private val transactionRepository = PortfolioTransactionRepository(dbHelper) { notifyChanged() }
 
     private val _dataVersion = MutableStateFlow(0L)
     val dataVersion: StateFlow<Long> = _dataVersion.asStateFlow()
@@ -345,18 +347,18 @@ class MfRepository(private val context: Context) {
     }
 
     suspend fun getAllTransactions(): List<PortfolioTransaction> =
-        withContext(Dispatchers.IO) { dbHelper.getAllTransactions() }
+        transactionRepository.getAllTransactions()
 
-    suspend fun addTransaction(tx: PortfolioTransaction): Long = withContext(Dispatchers.IO) {
-        val id = dbHelper.insertTransaction(tx)
-        notifyChanged()
-        id
-    }
+    /**
+     * Saves [tx], returning a user-facing error message for invalid input or null on success.
+     * Unexpected persistence failures are thrown.
+     */
+    suspend fun tryAddTransaction(tx: PortfolioTransaction): String? =
+        transactionRepository.tryAddTransaction(tx)
 
-    suspend fun deleteTransaction(id: Long) = withContext(Dispatchers.IO) {
-        dbHelper.deleteTransaction(id)
-        notifyChanged()
-    }
+    /** Deletes a transaction; returns later SELLs of the scheme it leaves without enough units. */
+    suspend fun deleteTransaction(id: Long): List<PortfolioTransaction> =
+        transactionRepository.deleteTransaction(id)
 
     suspend fun getDbStats(): DbStats =
         withContext(Dispatchers.IO) { dbHelper.getDbStats() }
@@ -534,37 +536,15 @@ class MfRepository(private val context: Context) {
 
         for ((code, schemeTxs) in grouped) {
             val scheme = dbHelper.getSchemeByCode(code)
-            var unitsHeld = 0.0
-            var avgCostNav = 0.0
-            var realizedForScheme = 0.0
-            val schemeFlows = mutableListOf<CashFlow>()
-
-            for (tx in schemeTxs) {
-                if (tx.txType == TxType.BUY) {
-                    val totalCostBefore = unitsHeld * avgCostNav
-                    val newUnits = unitsHeld + tx.units
-                    avgCostNav = if (newUnits > 0) (totalCostBefore + tx.amount) / newUnits else 0.0
-                    unitsHeld = newUnits
-                    val flow = CashFlow(tx.date, -tx.amount)
-                    schemeFlows.add(flow)
-                    portfolioCashFlows.add(flow)
-                } else {
-                    val sellUnits = minOf(tx.units, unitsHeld)
-                    realizedForScheme += (tx.nav - avgCostNav) * sellUnits
-                    unitsHeld = (unitsHeld - sellUnits).coerceAtLeast(0.0)
-                    if (unitsHeld < 1e-6) {
-                        unitsHeld = 0.0
-                        avgCostNav = 0.0
-                    }
-                    val flow = CashFlow(tx.date, tx.amount)
-                    schemeFlows.add(flow)
-                    portfolioCashFlows.add(flow)
-                }
-            }
+            val performance = PortfolioMath.computeSchemePerformance(schemeTxs)
+            val unitsHeld = performance.unitsHeld
+            val avgCostNav = performance.avgCostNav
+            val realizedForScheme = performance.realizedPnl
+            portfolioCashFlows.addAll(performance.cashFlows)
 
             totalRealized += realizedForScheme
 
-            if (unitsHeld > 1e-6) {
+            if (unitsHeld > PortfolioMath.UNIT_EPSILON) {
                 val latestNav = scheme?.latestNav ?: schemeTxs.last().nav
                 val prevNav = scheme?.prevNav
                 val currentVal = unitsHeld * latestNav
@@ -577,7 +557,7 @@ class MfRepository(private val context: Context) {
                     try { LocalDate.parse(it) } catch (_: Exception) { today }
                 } ?: today
 
-                val flowsWithCurrent = schemeFlows + CashFlow(valuationDate, currentVal)
+                val flowsWithCurrent = performance.cashFlows + CashFlow(valuationDate, currentVal)
                 val xirr = FinanceMath.calculateXirr(flowsWithCurrent)
 
                 holdings.add(

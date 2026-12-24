@@ -1,0 +1,96 @@
+package com.pankajanand.historicalmf.data
+
+import com.pankajanand.historicalmf.domain.PortfolioMath
+import com.pankajanand.historicalmf.domain.PortfolioTransaction
+import com.pankajanand.historicalmf.domain.TxType
+import java.time.LocalDate
+import java.util.Locale
+
+/** Read/write access to persisted portfolio transactions. */
+interface PortfolioTransactionStore {
+    fun getAllTransactions(): List<PortfolioTransaction>
+    fun insertTransaction(tx: PortfolioTransaction): Long
+    fun deleteTransaction(id: Long)
+}
+
+/**
+ * Persists portfolio transactions behind the same sell validation used by
+ * [PortfolioMath.computeSchemePerformance], so new invalid SELL rows cannot be stored.
+ */
+class PortfolioLedger(private val store: PortfolioTransactionStore) {
+
+    private val writeLock = Any()
+
+    fun getAllTransactions(): List<PortfolioTransaction> = store.getAllTransactions()
+
+    fun addTransaction(tx: PortfolioTransaction): Long = synchronized(writeLock) {
+        if (!tx.units.isFinite() || tx.units <= 0.0) {
+            throw IllegalArgumentException("Enter valid units.")
+        }
+        if (!tx.nav.isFinite() || tx.nav <= 0.0) {
+            throw IllegalArgumentException("Enter a valid NAV.")
+        }
+        if (!tx.amount.isFinite() || tx.amount <= 0.0) {
+            throw IllegalArgumentException("Enter a valid amount.")
+        }
+        if (tx.txType == TxType.SELL) {
+            sellValidationMessage(store.getAllTransactions(), tx.schemeCode, tx.date, tx.units)?.let {
+                throw IllegalArgumentException(it)
+            }
+        }
+        val inserted = store.insertTransaction(tx)
+        if (inserted < 0) throw IllegalStateException("Could not save transaction.")
+        inserted
+    }
+
+    /** Like [addTransaction], but returns a user-facing message for invalid sells instead of throwing. */
+    fun addTransactionOrError(tx: PortfolioTransaction): String? =
+        try {
+            addTransaction(tx)
+            null
+        } catch (e: IllegalArgumentException) {
+            e.message ?: "Could not save transaction."
+        }
+
+    /**
+     * Deletes a transaction and returns the later SELL transactions of the same scheme that
+     * become invalid as a result (e.g. deleting a BUY that a later SELL relied on).
+     */
+    fun deleteTransaction(id: Long): List<PortfolioTransaction> = synchronized(writeLock) {
+        val all = store.getAllTransactions()
+        val target = all.firstOrNull { it.id == id }
+        val invalidated = if (target != null) {
+            val oversoldBefore = PortfolioMath.findOversoldSells(all, target.schemeCode)
+                .map { it.id }
+                .toSet()
+            PortfolioMath.findOversoldSells(all.filter { it.id != id }, target.schemeCode)
+                .filter { it.id !in oversoldBefore }
+        } else {
+            emptyList()
+        }
+        store.deleteTransaction(id)
+        invalidated
+    }
+
+    private fun sellValidationMessage(
+        existingTransactions: List<PortfolioTransaction>,
+        schemeCode: Int,
+        date: LocalDate,
+        units: Double
+    ): String? = when (
+        val result = PortfolioMath.validateSell(existingTransactions, schemeCode, date, units)
+    ) {
+        PortfolioMath.SellValidation.Valid -> null
+        PortfolioMath.SellValidation.InvalidUnits -> "Enter valid units."
+        PortfolioMath.SellValidation.NoUnitsHeld ->
+            "Cannot sell: no units are held in this fund on $date."
+        is PortfolioMath.SellValidation.InsufficientUnits ->
+            "Cannot sell ${formatUnits(units)} units: only ${formatUnits(result.unitsHeld)} units held on $date."
+        is PortfolioMath.SellValidation.InvalidatesLaterSell ->
+            "Cannot sell on $date: it would leave only ${formatUnits(result.unitsHeld)} units for the SELL of " +
+                "${formatUnits(result.sellUnits)} units on ${result.sellDate}."
+    }
+
+    private fun formatUnits(value: Double): String =
+        String.format(Locale.ENGLISH, "%.4f", value)
+}

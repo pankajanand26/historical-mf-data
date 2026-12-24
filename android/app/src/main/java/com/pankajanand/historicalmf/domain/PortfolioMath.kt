@@ -1,0 +1,150 @@
+package com.pankajanand.historicalmf.domain
+
+import java.time.LocalDate
+
+/**
+ * Pure portfolio ledger calculations shared by persisted summaries and sell validation.
+ *
+ * Transactions are processed chronologically by (date, id) so that buys on the same date
+ * that were recorded before a sell are available to it. SELL transactions never sell more
+ * units than are held: excess units are ignored for both realized P&L and cash flows, and a
+ * sell with no units held contributes nothing at all.
+ */
+object PortfolioMath {
+
+    const val UNIT_EPSILON = 1e-6
+
+    data class SchemePerformance(
+        val unitsHeld: Double,
+        val avgCostNav: Double,
+        val realizedPnl: Double,
+        val cashFlows: List<CashFlow>
+    )
+
+    sealed interface SellValidation {
+        data object Valid : SellValidation
+        data object NoUnitsHeld : SellValidation
+        data class InsufficientUnits(val unitsHeld: Double) : SellValidation
+
+        /** The sell is valid on [date], but would leave a later SELL with too few units. */
+        data class InvalidatesLaterSell(
+            val sellDate: LocalDate,
+            val sellUnits: Double,
+            val unitsHeld: Double
+        ) : SellValidation
+
+        /** The requested sell quantity is not a positive finite number. */
+        data object InvalidUnits : SellValidation
+    }
+
+    fun computeSchemePerformance(transactions: List<PortfolioTransaction>): SchemePerformance {
+        val ordered = transactions.sortedWith(compareBy({ it.date }, { it.id }))
+        var unitsHeld = 0.0
+        var avgCostNav = 0.0
+        var realizedPnl = 0.0
+        val cashFlows = mutableListOf<CashFlow>()
+
+        for (tx in ordered) {
+            if (tx.txType == TxType.BUY) {
+                val totalCostBefore = unitsHeld * avgCostNav
+                val newUnits = unitsHeld + tx.units
+                avgCostNav = if (newUnits > 0.0) (totalCostBefore + tx.amount) / newUnits else 0.0
+                unitsHeld = newUnits
+                cashFlows.add(CashFlow(tx.date, -tx.amount))
+            } else {
+                if (unitsHeld <= UNIT_EPSILON) {
+                    // Sell before any buy (or otherwise with no units available): ignore it.
+                    continue
+                }
+                val sellUnits = minOf(tx.units, unitsHeld).coerceAtLeast(0.0)
+                if (sellUnits <= 0.0) continue
+                realizedPnl += (tx.nav - avgCostNav) * sellUnits
+                unitsHeld = (unitsHeld - sellUnits).coerceAtLeast(0.0)
+                if (unitsHeld < UNIT_EPSILON) {
+                    unitsHeld = 0.0
+                    avgCostNav = 0.0
+                }
+                // Use the same canonical quantity as realized P&L for the cash flow.
+                cashFlows.add(CashFlow(tx.date, sellUnits * tx.nav))
+            }
+        }
+
+        return SchemePerformance(
+            unitsHeld = unitsHeld,
+            avgCostNav = avgCostNav,
+            realizedPnl = realizedPnl,
+            cashFlows = cashFlows
+        )
+    }
+
+    fun validateSell(
+        existingTransactions: List<PortfolioTransaction>,
+        schemeCode: Int,
+        date: LocalDate,
+        units: Double
+    ): SellValidation {
+        if (!units.isFinite() || units <= 0.0) return SellValidation.InvalidUnits
+        val schemeTxs = existingTransactions
+            .filter { it.schemeCode == schemeCode }
+            .sortedWith(compareBy({ it.date }, { it.id }))
+
+        val prefix = schemeTxs.filter { !it.date.isAfter(date) }
+        val heldAtDate = computeSchemePerformance(prefix).unitsHeld
+        if (heldAtDate <= UNIT_EPSILON) return SellValidation.NoUnitsHeld
+        if (units > heldAtDate + UNIT_EPSILON) return SellValidation.InsufficientUnits(heldAtDate)
+
+        // The new sell gets the highest id, so it orders after every existing same-date row and
+        // before any later-dated transaction. Replay those later transactions with and without
+        // the candidate to reject sells that would silently invalidate a later SELL.
+        var heldAfter = (heldAtDate - units).let { if (it < UNIT_EPSILON) 0.0 else it }
+        var heldBefore = heldAtDate
+        for (tx in schemeTxs) {
+            if (!tx.date.isAfter(date)) continue
+            if (tx.txType == TxType.BUY) {
+                heldAfter += tx.units
+                heldBefore += tx.units
+                continue
+            }
+            val validBefore = heldBefore > UNIT_EPSILON && tx.units <= heldBefore + UNIT_EPSILON
+            val validAfter = heldAfter > UNIT_EPSILON && tx.units <= heldAfter + UNIT_EPSILON
+            if (validBefore && !validAfter) {
+                return SellValidation.InvalidatesLaterSell(tx.date, tx.units, heldAfter)
+            }
+            heldAfter = unitsAfterSell(heldAfter, tx.units)
+            heldBefore = unitsAfterSell(heldBefore, tx.units)
+        }
+        return SellValidation.Valid
+    }
+
+    /**
+     * Returns SELL transactions for [schemeCode] that exceed the units held at their point in the
+     * canonical replay (legacy invalid rows, or sells orphaned by deleting a buy).
+     */
+    fun findOversoldSells(
+        transactions: List<PortfolioTransaction>,
+        schemeCode: Int
+    ): List<PortfolioTransaction> {
+        val ordered = transactions
+            .filter { it.schemeCode == schemeCode }
+            .sortedWith(compareBy({ it.date }, { it.id }))
+        var unitsHeld = 0.0
+        val oversold = mutableListOf<PortfolioTransaction>()
+        for (tx in ordered) {
+            if (tx.txType == TxType.BUY) {
+                unitsHeld += tx.units
+            } else {
+                if (unitsHeld <= UNIT_EPSILON || tx.units > unitsHeld + UNIT_EPSILON) {
+                    oversold.add(tx)
+                }
+                unitsHeld = unitsAfterSell(unitsHeld, tx.units)
+            }
+        }
+        return oversold
+    }
+
+    private fun unitsAfterSell(unitsHeld: Double, sellUnits: Double): Double {
+        if (unitsHeld <= UNIT_EPSILON) return 0.0
+        val remaining = (unitsHeld - minOf(sellUnits, unitsHeld)).coerceAtLeast(0.0)
+        return if (remaining < UNIT_EPSILON) 0.0 else remaining
+    }
+}

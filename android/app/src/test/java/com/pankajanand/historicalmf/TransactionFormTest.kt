@@ -1,0 +1,151 @@
+package com.pankajanand.historicalmf
+
+import com.pankajanand.historicalmf.domain.Scheme
+import com.pankajanand.historicalmf.domain.TxType
+import com.pankajanand.historicalmf.ui.screens.TransactionFormResult
+import com.pankajanand.historicalmf.ui.screens.amountTextFor
+import com.pankajanand.historicalmf.ui.screens.deleteTransactionMessage
+import com.pankajanand.historicalmf.ui.screens.parseTransactionForm
+import com.pankajanand.historicalmf.ui.screens.unitsTextFor
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+
+class TransactionFormTest {
+
+    private val scheme = Scheme(schemeCode = 100, schemeName = "Test Fund")
+
+    private fun parse(
+        scheme: Scheme? = this.scheme,
+        txType: TxType = TxType.BUY,
+        dateText: String = "2025-01-15",
+        navText: String = "50",
+        amountText: String = "1000",
+        unitsText: String = "",
+        notesText: String = ""
+    ) = parseTransactionForm(scheme, txType, dateText, navText, amountText, unitsText, notesText)
+
+    private fun assertInvalid(expectedMessage: String, result: TransactionFormResult) {
+        assertTrue("Expected Invalid but was $result", result is TransactionFormResult.Invalid)
+        assertEquals(expectedMessage, (result as TransactionFormResult.Invalid).message)
+    }
+
+    @Test
+    fun missingSchemeIsRejected() {
+        assertInvalid("Please choose a mutual fund.", parse(scheme = null))
+    }
+
+    @Test
+    fun invalidDateIsRejected() {
+        assertInvalid("Enter date as YYYY-MM-DD.", parse(dateText = "not-a-date"))
+        assertInvalid("Enter date as YYYY-MM-DD.", parse(dateText = "2025-13-40"))
+    }
+
+    @Test
+    fun invalidNavIsRejected() {
+        assertInvalid("Enter a valid NAV.", parse(navText = ""))
+        assertInvalid("Enter a valid NAV.", parse(navText = "0"))
+        assertInvalid("Enter a valid NAV.", parse(navText = "-5"))
+    }
+
+    @Test
+    fun invalidAmountIsRejected() {
+        assertInvalid("Enter a valid amount.", parse(amountText = ""))
+        assertInvalid("Enter a valid amount.", parse(amountText = "0"))
+        assertInvalid("Enter a valid amount.", parse(amountText = "-1"))
+    }
+
+    @Test
+    fun invalidUnitsIsRejected() {
+        assertInvalid("Enter valid units.", parse(unitsText = "0"))
+        assertInvalid("Enter valid units.", parse(unitsText = "-1"))
+    }
+
+    @Test
+    fun blankUnitsAreDerivedFromAmountAndNav() {
+        val result = parse(amountText = "1000", navText = "50", unitsText = "")
+
+        assertTrue(result is TransactionFormResult.Valid)
+        assertEquals(20.0, (result as TransactionFormResult.Valid).transaction.units, 1e-9)
+    }
+
+    @Test
+    fun validFormBuildsTransactionWithTrimmedFields() {
+        val result = parse(
+            txType = TxType.SELL,
+            dateText = " 2025-02-01 ",
+            navText = "120",
+            amountText = "6000",
+            unitsText = "50",
+            notesText = "  partial exit  "
+        )
+
+        assertTrue(result is TransactionFormResult.Valid)
+        val tx = (result as TransactionFormResult.Valid).transaction
+        assertEquals(100, tx.schemeCode)
+        assertEquals("Test Fund", tx.schemeName)
+        assertEquals(TxType.SELL, tx.txType)
+        assertEquals(LocalDate.parse("2025-02-01"), tx.date)
+        assertEquals(120.0, tx.nav, 1e-9)
+        assertEquals(6000.0, tx.amount, 1e-9)
+        assertEquals(50.0, tx.units, 1e-9)
+        assertEquals("partial exit", tx.notes)
+    }
+
+    @Test
+    fun unitsTextForFormatsFourDecimalsAndRejectsInvalidInput() {
+        assertEquals("20.0000", unitsTextFor("1000", "50"))
+        assertEquals("33.3333", unitsTextFor("1000", "30"))
+        assertNull(unitsTextFor("", "50"))
+        assertNull(unitsTextFor("1000", ""))
+        assertNull(unitsTextFor("1000", "0"))
+        assertNull(unitsTextFor("1000", "-5"))
+    }
+
+    @Test
+    fun amountTextForFormatsTwoDecimalsAndRejectsInvalidInput() {
+        assertEquals("1000.00", amountTextFor("20", "50"))
+        assertEquals("333.33", amountTextFor("10", "33.333"))
+        assertNull(amountTextFor("", "50"))
+        assertNull(amountTextFor("20", ""))
+        assertNull(amountTextFor("20", "0"))
+    }
+
+    @Test
+    fun deleteTransactionMessageReflectsInvalidatedSellCount() {
+        assertEquals("Transaction deleted", deleteTransactionMessage(0))
+        val message = deleteTransactionMessage(2)
+        assertTrue(message.contains("2 later SELL(s)"))
+        assertTrue(message.contains("ignored"))
+    }
+
+    @Test
+    fun nonFiniteNumbersAreRejected() {
+        assertInvalid("Enter a valid NAV.", parse(navText = "NaN"))
+        assertInvalid("Enter a valid NAV.", parse(navText = "Infinity"))
+        assertInvalid("Enter a valid amount.", parse(amountText = "NaN"))
+        assertInvalid("Enter a valid amount.", parse(amountText = "Infinity"))
+        // Non-numeric units text falls back to deriving units from amount and NAV.
+        val derived = parse(unitsText = "NaN")
+        assertTrue(derived is TransactionFormResult.Valid)
+        assertEquals(20.0, (derived as TransactionFormResult.Valid).transaction.units, 1e-9)
+        // Derived units overflow to Infinity.
+        assertInvalid("Enter valid units.", parse(amountText = "1e308", navText = "1e-308", unitsText = ""))
+    }
+
+    @Test
+    fun textSyncHelpersRejectNonFiniteNumbers() {
+        assertNull(unitsTextFor("NaN", "50"))
+        assertNull(unitsTextFor("1000", "NaN"))
+        assertNull(unitsTextFor("1000", "Infinity"))
+        assertNull(unitsTextFor("1e308", "1e-308"))
+        assertNull(unitsTextFor("1000", Double.NaN))
+        assertNull(unitsTextFor("1000", Double.POSITIVE_INFINITY))
+        assertNull(amountTextFor("NaN", "50"))
+        assertNull(amountTextFor("20", "NaN"))
+        assertNull(amountTextFor("20", "Infinity"))
+        assertNull(amountTextFor("1e308", "1e308"))
+    }
+}

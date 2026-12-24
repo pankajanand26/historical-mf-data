@@ -16,7 +16,7 @@ import java.io.File
 import java.time.LocalDate
 
 class MfDatabaseHelper(private val context: Context) :
-    SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+    SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION), PortfolioTransactionStore {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -562,7 +562,7 @@ class MfDatabaseHelper(private val context: Context) :
     }
 
     // Portfolio transactions
-    fun getAllTransactions(): List<PortfolioTransaction> {
+    override fun getAllTransactions(): List<PortfolioTransaction> {
         val db = readableDatabase
         val sql = """
             SELECT t.id, t.scheme_code, COALESCE(s.scheme_name, 'Scheme #' || t.scheme_code),
@@ -592,7 +592,7 @@ class MfDatabaseHelper(private val context: Context) :
         }
     }
 
-    fun insertTransaction(tx: PortfolioTransaction): Long {
+    override fun insertTransaction(tx: PortfolioTransaction): Long {
         val cv = ContentValues().apply {
             put("scheme_code", tx.schemeCode)
             put("tx_type", tx.txType.name)
@@ -605,7 +605,7 @@ class MfDatabaseHelper(private val context: Context) :
         return writableDatabase.insert("portfolio_transactions", null, cv)
     }
 
-    fun deleteTransaction(id: Long) {
+    override fun deleteTransaction(id: Long) {
         writableDatabase.delete("portfolio_transactions", "id = ?", arrayOf(id.toString()))
     }
 
