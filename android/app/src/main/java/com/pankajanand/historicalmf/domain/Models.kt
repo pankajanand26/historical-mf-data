@@ -480,13 +480,27 @@ enum class ThemeMode(val key: String, val label: String) {
     }
 }
 
-enum class RollingWindow(val label: String, val months: Long, val annualized: Boolean) {
-    ONE_MONTH("1M", 1, false),
-    THREE_MONTHS("3M", 3, false),
-    SIX_MONTHS("6M", 6, false),
-    ONE_YEAR("1Y", 12, false),
-    THREE_YEARS("3Y", 36, true),
-    FIVE_YEARS("5Y", 60, true)
+/**
+ * Rolling windows and the return-distribution bucket edges that suit each horizon.
+ * [bucketEdgesPercent] are ascending lower bounds for non-negative buckets; the final
+ * bucket is open-ended (`>= last edge`), and a separate `< 0%` bucket comes first.
+ * Short absolute-return windows use tighter edges than annualized windows so small
+ * monthly/quarterly moves are not collapsed into a single annual-scale bucket.
+ * The 6M top edge stays at the 1Y value (20%) because half-year absolute moves already
+ * approach annual magnitudes; edges are deliberately round numbers, not sqrt-time scaled.
+ */
+enum class RollingWindow(
+    val label: String,
+    val months: Long,
+    val annualized: Boolean,
+    val bucketEdgesPercent: List<Double>
+) {
+    ONE_MONTH("1M", 1, false, listOf(0.0, 1.0, 2.0, 4.0, 6.0)),
+    THREE_MONTHS("3M", 3, false, listOf(0.0, 3.0, 6.0, 9.0, 12.0)),
+    SIX_MONTHS("6M", 6, false, listOf(0.0, 5.0, 10.0, 15.0, 20.0)),
+    ONE_YEAR("1Y", 12, false, listOf(0.0, 8.0, 12.0, 15.0, 20.0)),
+    THREE_YEARS("3Y", 36, true, listOf(0.0, 8.0, 12.0, 15.0, 20.0)),
+    FIVE_YEARS("5Y", 60, true, listOf(0.0, 8.0, 12.0, 15.0, 20.0))
 }
 
 data class RollingReturnPoint(
@@ -510,8 +524,8 @@ data class RollingReturnSummary(
     val minPoint: RollingReturnPoint,
     val max: Double,
     val maxPoint: RollingReturnPoint,
-    val positiveCount: Int,
+    val nonNegativeCount: Int,
     val negativeCount: Int,
-    val positivePercent: Double,
+    val nonNegativePercent: Double,
     val buckets: List<ReturnBucket>
 )

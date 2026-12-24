@@ -1083,7 +1083,7 @@ private fun RollingReturnsCard(fullHistory: List<NavPoint>) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetricTile("Average", summary.average, Modifier.weight(1f))
                     MetricTile("Median", summary.median, Modifier.weight(1f))
-                    InfoTile("Positive", String.format("%.1f%%", summary.positivePercent), Modifier.weight(1f))
+                    InfoTile("Non-negative", String.format("%.1f%%", summary.nonNegativePercent), Modifier.weight(1f))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetricTile("Best (${summary.maxPoint.endDate})", summary.max, Modifier.weight(1f))

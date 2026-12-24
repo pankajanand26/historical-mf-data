@@ -1444,7 +1444,7 @@ fun MultiRollingCompareChart(
                     Text(name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Avg ${FinanceMath.formatPercent(summary.average)} · ${String.format("%.0f%%+", summary.positivePercent)}",
+                        "Avg ${FinanceMath.formatPercent(summary.average)} · ${String.format("%.0f%% ≥0", summary.nonNegativePercent)}",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (summary.average >= 0) gainColor() else lossColor()

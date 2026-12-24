@@ -1248,13 +1248,23 @@ object FinanceMath {
     /**
      * Computes overlapping rolling returns across all available windows of length [window].
      * Uses absolute returns for windows <= 1Y and annualized CAGR for > 1Y (3Y, 5Y).
+     * Duplicate NAV dates are collapsed (first-in-input positive NAV wins per date via
+     * the stable sort, matching [calculateRiskMetrics]) so repeated rows cannot
+     * double-count windows.
+     * Return-distribution buckets use window-specific edges from
+     * [RollingWindow.bucketEdgesPercent]. Zero-return windows count as non-negative
+     * ([RollingReturnSummary.nonNegativeCount]), matching both the lowest non-negative
+     * bucket and the UI label, so non-negative + negative partition all points.
      * Runs in O(N) time using a two-pointer scan.
      */
     fun calculateRollingReturns(
         rawPoints: List<NavPoint>,
         window: RollingWindow
     ): RollingReturnSummary? {
-        val points = rawPoints.filter { it.nav > 0.0 }.sortedBy { it.date }
+        val points = rawPoints
+            .filter { it.nav > 0.0 }
+            .sortedBy { it.date }
+            .distinctBy { it.date }
         if (points.size < 2) return null
 
         val result = ArrayList<RollingReturnPoint>()
@@ -1303,25 +1313,13 @@ object FinanceMath {
 
         val minPt = result.minBy { it.returnPercent }
         val maxPt = result.maxBy { it.returnPercent }
-        val positiveCount = result.count { it.returnPercent > 0.0 }
+        // Zero-return windows belong to the non-negative side (and the 0-based bucket),
+        // so nonNegativeCount + negativeCount covers every rolling point. They are not
+        // strictly positive, hence the non-negative naming rather than "positive".
+        val nonNegativeCount = result.count { it.returnPercent >= 0.0 }
         val negativeCount = result.count { it.returnPercent < 0.0 }
         val total = result.size.toDouble()
-
-        val bNeg = result.count { it.returnPercent < 0.0 }
-        val b0to8 = result.count { it.returnPercent >= 0.0 && it.returnPercent < 8.0 }
-        val b8to12 = result.count { it.returnPercent >= 8.0 && it.returnPercent < 12.0 }
-        val b12to15 = result.count { it.returnPercent >= 12.0 && it.returnPercent < 15.0 }
-        val b15to20 = result.count { it.returnPercent >= 15.0 && it.returnPercent < 20.0 }
-        val b20plus = result.count { it.returnPercent >= 20.0 }
-
-        val buckets = listOf(
-            ReturnBucket("< 0%", bNeg, (bNeg / total) * 100.0),
-            ReturnBucket("0–8%", b0to8, (b0to8 / total) * 100.0),
-            ReturnBucket("8–12%", b8to12, (b8to12 / total) * 100.0),
-            ReturnBucket("12–15%", b12to15, (b12to15 / total) * 100.0),
-            ReturnBucket("15–20%", b15to20, (b15to20 / total) * 100.0),
-            ReturnBucket("> 20%", b20plus, (b20plus / total) * 100.0)
-        )
+        val buckets = rollingReturnBuckets(values, window.bucketEdgesPercent)
 
         return RollingReturnSummary(
             window = window,
@@ -1332,12 +1330,40 @@ object FinanceMath {
             minPoint = minPt,
             max = maxPt.returnPercent,
             maxPoint = maxPt,
-            positiveCount = positiveCount,
+            nonNegativeCount = nonNegativeCount,
             negativeCount = negativeCount,
-            positivePercent = (positiveCount / total) * 100.0,
+            nonNegativePercent = (nonNegativeCount / total) * 100.0,
             buckets = buckets
         )
     }
+
+    private fun rollingReturnBuckets(values: List<Double>, edges: List<Double>): List<ReturnBucket> {
+        require(edges.isNotEmpty() && edges.first() == 0.0 && edges.zipWithNext().all { (a, b) -> a < b }) {
+            "Bucket edges must start at 0.0 and strictly increase: $edges"
+        }
+        val total = values.size.toDouble()
+        val result = ArrayList<ReturnBucket>(edges.size + 1)
+        val negativeCount = values.count { it < 0.0 }
+        result.add(ReturnBucket("< 0%", negativeCount, (negativeCount / total) * 100.0))
+        edges.forEachIndexed { index, lower ->
+            val upper = edges.getOrNull(index + 1)
+            val count = if (upper == null) {
+                values.count { it >= lower }
+            } else {
+                values.count { it >= lower && it < upper }
+            }
+            val label = if (upper == null) {
+                "≥ ${formatBucketEdge(lower)}%"
+            } else {
+                "${formatBucketEdge(lower)}–${formatBucketEdge(upper)}%"
+            }
+            result.add(ReturnBucket(label, count, (count / total) * 100.0))
+        }
+        return result
+    }
+
+    private fun formatBucketEdge(value: Double): String =
+        if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
 
     fun formatInr(amount: Double, decimals: Int = 0): String {
         val negative = amount < 0

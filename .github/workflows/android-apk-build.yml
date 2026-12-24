@@ -77,7 +77,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.6.9
+          TAG: android-v1.6.10
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -86,6 +86,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.6.9" \
-              --notes "IDCW/Bonus return basis (#16) follow-ups and review fixes: only Growth-plan NAVs approximate total return; IDCW/Bonus/Other NAV changes exclude unrecorded distributions and bonus units because AMFI NAV history has no payout data. Category peer rankings/average overlay, Direct vs Regular comparisons, historical returns/risk/drawdown/capture/consistency/rolling/heatmap analytics, compare list metrics, and historical SIP/lumpsum backtests are restricted to Growth plans. Non-Growth plans remain searchable and watchlistable, show their NAV chart with a prominent 'NAV price return only' notice, and are explicitly labelled NAV price return / NAV price CAGR (including the chart tooltip 'Period NAV price return'); compare, benchmark and backtest pickers filter to Growth plans. Portfolio tracker supports DIVIDEND (cash income in XIRR/dividend totals; requires a prior recorded BUY, orphaned dividends ignored in replay) and BONUS (zero-cost units lowering average cost; requires units held on the date) with future-date rejection and Growth/IDCW type-mismatch guards. Legacy NAVAll name fallback now prefers the trailing option segment so Dividend Yield Growth plans are not misstored as IDCW, catalog repair (v3) runs before legacy compare pruning, Growth SQL/fuzzy predicates are uniformly trimmed case-insensitive with stable pagination tiebreakers, unknown tx_type rows are skipped instead of read as BUY, and picker blank-query history filtering (>=12 NAV points) runs in SQL via a single grouped nav_data join (typed fuzzy searches apply the same threshold with a history tiebreak). Includes unit tests for classifier fallback, orphan dividends, future/mismatched transactions, fuzzy history tiebreak and holding labelling. README updated; v1.6.9. Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
+              --title "MF Explorer Android v1.6.10" \
+              --notes "Rolling Returns fixes (#14): return-distribution buckets now use window-specific edges (1M/3M/6M tightened, 1Y/3Y/5Y annual-scale unchanged, top bucket >= edge); calculateRollingReturns() deduplicates duplicate NAV dates using the same first-in-input policy as calculateRiskMetrics(); zero-return windows count as non-negative consistently with the 0-based bucket, the renamed Non-negative detail tile, and the >=0 compare legend. Adds boundary, duplicate-date, zero-return, and 3Y/5Y edge tests. Bumped v1.6.10 (versionCode 18). Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
           fi
