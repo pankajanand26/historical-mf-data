@@ -388,4 +388,168 @@ class PortfolioMathTest {
             )
         }
     }
+
+    @Test
+    fun dividendAddsIncomeAndCashFlowWithoutChangingUnitsOrCost() {
+        val transactions = listOf(
+            tx(1, TxType.BUY, "2025-01-01", amount = 10_000.0, nav = 100.0, units = 100.0),
+            tx(2, TxType.DIVIDEND, "2025-06-01", amount = 500.0, nav = 0.0, units = 0.0)
+        )
+
+        val performance = PortfolioMath.computeSchemePerformance(transactions)
+
+        assertEquals(100.0, performance.unitsHeld, 1e-9)
+        assertEquals(100.0, performance.avgCostNav, 1e-9)
+        assertEquals(0.0, performance.realizedPnl, 1e-9)
+        assertEquals(500.0, performance.dividendIncome, 1e-9)
+        assertEquals(
+            listOf(
+                CashFlow(LocalDate.parse("2025-01-01"), -10_000.0),
+                CashFlow(LocalDate.parse("2025-06-01"), 500.0)
+            ),
+            performance.cashFlows
+        )
+    }
+
+    @Test
+    fun bonusUnitsLowerAverageCostWithoutCreatingCashFlow() {
+        val transactions = listOf(
+            tx(1, TxType.BUY, "2025-01-01", amount = 10_000.0, nav = 100.0, units = 100.0),
+            tx(2, TxType.BONUS, "2025-02-01", amount = 0.0, nav = 0.0, units = 50.0)
+        )
+
+        val performance = PortfolioMath.computeSchemePerformance(transactions)
+
+        assertEquals(150.0, performance.unitsHeld, 1e-9)
+        assertEquals(10_000.0 / 150.0, performance.avgCostNav, 1e-9)
+        assertEquals(0.0, performance.realizedPnl, 1e-9)
+        assertEquals(0.0, performance.dividendIncome, 1e-9)
+        assertEquals(
+            listOf(CashFlow(LocalDate.parse("2025-01-01"), -10_000.0)),
+            performance.cashFlows
+        )
+    }
+
+    @Test
+    fun sellingBonusUnitsUsesBlendedAverageCost() {
+        val transactions = listOf(
+            tx(1, TxType.BUY, "2025-01-01", amount = 10_000.0, nav = 100.0, units = 100.0),
+            tx(2, TxType.BONUS, "2025-02-01", amount = 0.0, nav = 0.0, units = 50.0),
+            tx(3, TxType.SELL, "2025-03-01", amount = 6_000.0, nav = 100.0, units = 60.0)
+        )
+
+        val performance = PortfolioMath.computeSchemePerformance(transactions)
+
+        assertEquals(90.0, performance.unitsHeld, 1e-9)
+        assertEquals(10_000.0 / 150.0, performance.avgCostNav, 1e-9)
+        assertEquals(2_000.0, performance.realizedPnl, 1e-9)
+        assertEquals(
+            listOf(
+                CashFlow(LocalDate.parse("2025-01-01"), -10_000.0),
+                CashFlow(LocalDate.parse("2025-03-01"), 6_000.0)
+            ),
+            performance.cashFlows
+        )
+    }
+
+    @Test
+    fun bonusUnitsAreAvailableToLaterSellValidationAndDividendsAreNotUnits() {
+        val existing = listOf(
+            tx(1, TxType.BUY, "2025-01-01", amount = 1_000.0, nav = 100.0, units = 10.0),
+            tx(2, TxType.BONUS, "2025-01-05", amount = 0.0, nav = 0.0, units = 10.0),
+            tx(3, TxType.DIVIDEND, "2025-01-06", amount = 50.0, nav = 0.0, units = 0.0)
+        )
+
+        assertEquals(
+            PortfolioMath.SellValidation.Valid,
+            PortfolioMath.validateSell(existing, 100, LocalDate.parse("2025-02-01"), 20.0)
+        )
+        assertEquals(
+            PortfolioMath.SellValidation.InsufficientUnits(20.0),
+            PortfolioMath.validateSell(existing, 100, LocalDate.parse("2025-02-01"), 21.0)
+        )
+    }
+
+    @Test
+    fun validateSellReplayAccountsForLaterBonusAndDividendTransactions() {
+        val existing = listOf(
+            tx(1, TxType.BUY, "2025-01-01", amount = 1_000.0, nav = 100.0, units = 10.0),
+            tx(2, TxType.BONUS, "2025-01-20", amount = 0.0, nav = 0.0, units = 10.0),
+            tx(3, TxType.DIVIDEND, "2025-01-25", amount = 100.0, nav = 0.0, units = 0.0),
+            tx(4, TxType.SELL, "2025-02-01", amount = 1_800.0, nav = 120.0, units = 15.0)
+        )
+
+        assertEquals(
+            PortfolioMath.SellValidation.Valid,
+            PortfolioMath.validateSell(existing, 100, LocalDate.parse("2025-01-10"), 5.0)
+        )
+    }
+
+    @Test
+    fun findOversoldSellsIncludesBonusUnitsAndIgnoresDividends() {
+        val transactions = listOf(
+            tx(1, TxType.BUY, "2025-01-01", amount = 1_000.0, nav = 100.0, units = 10.0),
+            tx(2, TxType.BONUS, "2025-01-02", amount = 0.0, nav = 0.0, units = 10.0),
+            tx(3, TxType.DIVIDEND, "2025-01-03", amount = 50.0, nav = 0.0, units = 0.0),
+            tx(4, TxType.SELL, "2025-02-01", amount = 1_800.0, nav = 120.0, units = 20.0),
+            tx(5, TxType.SELL, "2025-03-01", amount = 100.0, nav = 100.0, units = 1.0)
+        )
+
+        assertEquals(
+            listOf(5L),
+            PortfolioMath.findOversoldSells(transactions, 100).map { it.id }
+        )
+        assertEquals(
+            emptyList<PortfolioTransaction>(),
+            PortfolioMath.findOversoldSells(transactions, 200)
+        )
+    }
+
+    @Test
+    fun unitsHeldOnDateReplaysBuysBonusesSellsAndIgnoresDividends() {
+        val transactions = listOf(
+            tx(1, TxType.BUY, "2025-01-01", amount = 1_000.0, nav = 100.0, units = 10.0),
+            tx(2, TxType.DIVIDEND, "2025-01-05", amount = 50.0, nav = 0.0, units = 0.0),
+            tx(3, TxType.BONUS, "2025-01-10", amount = 0.0, nav = 0.0, units = 5.0),
+            tx(4, TxType.SELL, "2025-02-01", amount = 1_500.0, nav = 100.0, units = 15.0)
+        )
+
+        assertEquals(10.0, PortfolioMath.unitsHeldOnDate(transactions, 100, LocalDate.parse("2025-01-05")), 1e-9)
+        assertEquals(15.0, PortfolioMath.unitsHeldOnDate(transactions, 100, LocalDate.parse("2025-01-15")), 1e-9)
+        assertEquals(0.0, PortfolioMath.unitsHeldOnDate(transactions, 100, LocalDate.parse("2025-02-01")), 1e-9)
+        assertEquals(0.0, PortfolioMath.unitsHeldOnDate(transactions, 200, LocalDate.parse("2025-01-15")), 1e-9)
+    }
+
+    @Test
+    fun hasHeldUnitsOnOrBeforeRequiresPriorBuyOnlyInSameScheme() {
+        val transactions = listOf(
+            tx(1, TxType.BUY, "2025-01-01", amount = 1_000.0, nav = 100.0, units = 10.0, schemeCode = 100),
+            tx(2, TxType.SELL, "2025-02-01", amount = 1_500.0, nav = 150.0, units = 10.0, schemeCode = 100)
+        )
+
+        assertEquals(false, PortfolioMath.hasHeldUnitsOnOrBefore(transactions, 100, LocalDate.parse("2024-12-31")))
+        assertEquals(true, PortfolioMath.hasHeldUnitsOnOrBefore(transactions, 100, LocalDate.parse("2025-01-01")))
+        // Still true after full redemption because a payout can follow the record date.
+        assertEquals(true, PortfolioMath.hasHeldUnitsOnOrBefore(transactions, 100, LocalDate.parse("2025-03-01")))
+        assertEquals(false, PortfolioMath.hasHeldUnitsOnOrBefore(transactions, 200, LocalDate.parse("2025-03-01")))
+    }
+
+    @Test
+    fun latestTradeNavIgnoresTrailingDividendAndBonusRows() {
+        val transactions = listOf(
+            tx(1, TxType.BUY, "2025-01-01", amount = 10_000.0, nav = 100.0, units = 100.0),
+            tx(2, TxType.SELL, "2025-03-01", amount = 6_000.0, nav = 120.0, units = 50.0),
+            tx(3, TxType.DIVIDEND, "2025-04-01", amount = 500.0, nav = 0.0, units = 0.0),
+            tx(4, TxType.BONUS, "2025-05-01", amount = 0.0, nav = 0.0, units = 10.0)
+        )
+
+        assertEquals(120.0, PortfolioMath.latestTradeNav(transactions) ?: 0.0, 1e-9)
+        assertEquals(null, PortfolioMath.latestTradeNav(emptyList()))
+        assertEquals(
+            null,
+            PortfolioMath.latestTradeNav(
+                listOf(tx(1, TxType.DIVIDEND, "2025-04-01", amount = 500.0, nav = 0.0, units = 0.0))
+            )
+        )
+    }
 }

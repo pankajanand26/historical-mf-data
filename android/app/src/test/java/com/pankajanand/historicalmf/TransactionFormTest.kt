@@ -148,4 +148,66 @@ class TransactionFormTest {
         assertNull(amountTextFor("20", "Infinity"))
         assertNull(amountTextFor("1e308", "1e308"))
     }
+
+    @Test
+    fun dividendFormOnlyRequiresPositiveAmount() {
+        val result = parse(
+            txType = TxType.DIVIDEND,
+            navText = "not-a-nav",
+            amountText = "500",
+            unitsText = "not-units"
+        )
+
+        assertTrue(result is TransactionFormResult.Valid)
+        val tx = (result as TransactionFormResult.Valid).transaction
+        assertEquals(TxType.DIVIDEND, tx.txType)
+        assertEquals(500.0, tx.amount, 1e-9)
+        assertEquals(0.0, tx.nav, 1e-9)
+        assertEquals(0.0, tx.units, 1e-9)
+    }
+
+    @Test
+    fun dividendFormRejectsInvalidAmount() {
+        assertInvalid("Enter a valid amount.", parse(txType = TxType.DIVIDEND, amountText = ""))
+        assertInvalid("Enter a valid amount.", parse(txType = TxType.DIVIDEND, amountText = "0"))
+        assertInvalid("Enter a valid amount.", parse(txType = TxType.DIVIDEND, amountText = "-10"))
+        assertInvalid("Enter a valid amount.", parse(txType = TxType.DIVIDEND, amountText = "NaN"))
+        assertInvalid("Enter a valid amount.", parse(txType = TxType.DIVIDEND, amountText = "Infinity"))
+    }
+
+    @Test
+    fun bonusFormOnlyRequiresPositiveUnits() {
+        val result = parse(
+            txType = TxType.BONUS,
+            navText = "not-a-nav",
+            amountText = "not-an-amount",
+            unitsText = "25"
+        )
+
+        assertTrue(result is TransactionFormResult.Valid)
+        val tx = (result as TransactionFormResult.Valid).transaction
+        assertEquals(TxType.BONUS, tx.txType)
+        assertEquals(0.0, tx.amount, 1e-9)
+        assertEquals(0.0, tx.nav, 1e-9)
+        assertEquals(25.0, tx.units, 1e-9)
+    }
+
+    @Test
+    fun bonusFormRejectsInvalidUnits() {
+        assertInvalid("Enter valid units.", parse(txType = TxType.BONUS, unitsText = ""))
+        assertInvalid("Enter valid units.", parse(txType = TxType.BONUS, unitsText = "0"))
+        assertInvalid("Enter valid units.", parse(txType = TxType.BONUS, unitsText = "-1"))
+        assertInvalid("Enter valid units.", parse(txType = TxType.BONUS, unitsText = "NaN"))
+        assertInvalid("Enter valid units.", parse(txType = TxType.BONUS, unitsText = "Infinity"))
+    }
+
+    @Test
+    fun txTypeFromStoredMapsAllTypesAndDefaultsToBuy() {
+        assertEquals(TxType.BUY, TxType.fromStored("BUY"))
+        assertEquals(TxType.SELL, TxType.fromStored("sell"))
+        assertEquals(TxType.DIVIDEND, TxType.fromStored("DIVIDEND"))
+        assertEquals(TxType.BONUS, TxType.fromStored(" bonus "))
+        assertEquals(TxType.BUY, TxType.fromStored(null))
+        assertEquals(TxType.BUY, TxType.fromStored("UNKNOWN"))
+    }
 }

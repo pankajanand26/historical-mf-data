@@ -331,8 +331,9 @@ class MfDatabaseHelper(private val context: Context) :
 
     fun countSchemes(filter: SchemeFilter): Int {
         val (whereSql, args) = buildFilterWhere(filter)
+        val navJoinSql = buildNavHistoryJoinSql(filter)
         return readableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM scheme_data s $whereSql",
+            "SELECT COUNT(*) FROM scheme_data s $navJoinSql $whereSql",
             args
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
     }
@@ -340,15 +341,8 @@ class MfDatabaseHelper(private val context: Context) :
     fun searchSchemes(filter: SchemeFilter, limit: Int = 100, offset: Int = 0): List<Scheme> {
         val db = readableDatabase
         val (whereSql, args) = buildFilterWhere(filter)
-        val orderSql = when (filter.sort) {
-            SortOption.NAME_ASC -> "s.scheme_name ASC"
-            SortOption.NAV_DESC -> "COALESCE(s.latest_nav, 0) DESC"
-            SortOption.DAY_CHANGE_DESC ->
-                "CASE WHEN s.prev_nav IS NOT NULL AND s.prev_nav > 0 AND s.latest_nav IS NOT NULL THEN ((s.latest_nav - s.prev_nav) / s.prev_nav) ELSE -999 END DESC"
-            SortOption.DAY_CHANGE_ASC ->
-                "CASE WHEN s.prev_nav IS NOT NULL AND s.prev_nav > 0 AND s.latest_nav IS NOT NULL THEN ((s.latest_nav - s.prev_nav) / s.prev_nav) ELSE 999 END ASC"
-            SortOption.CODE_ASC -> "s.scheme_code ASC"
-        }
+        val navJoinSql = buildNavHistoryJoinSql(filter)
+        val orderSql = buildSchemeOrderSql(filter)
 
         val sql = """
             SELECT s.scheme_code, s.scheme_name, s.amc, s.category, s.plan, s.option_type,
@@ -356,6 +350,7 @@ class MfDatabaseHelper(private val context: Context) :
                    CASE WHEN w.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_watch,
                    CASE WHEN c.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_comp
             FROM scheme_data s
+            $navJoinSql
             LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
             LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
             $whereSql
@@ -613,7 +608,7 @@ class MfDatabaseHelper(private val context: Context) :
                         id = c.getLong(0),
                         schemeCode = c.getInt(1),
                         schemeName = c.getString(2),
-                        txType = if (c.getString(3).equals("SELL", true)) TxType.SELL else TxType.BUY,
+                        txType = TxType.fromStored(c.getString(3)),
                         date = LocalDate.parse(c.getString(4)),
                         amount = c.getDouble(5),
                         nav = c.getDouble(6),

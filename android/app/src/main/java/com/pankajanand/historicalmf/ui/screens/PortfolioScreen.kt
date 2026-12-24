@@ -3,6 +3,7 @@ package com.pankajanand.historicalmf.ui.screens
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -322,10 +324,28 @@ private fun PortfolioHeroCard(summary: PortfolioSummary) {
                     HeroStat("Realized", FinanceMath.formatInr(summary.realizedPnl))
                 }
             }
+            if (summary.dividendIncome > 0.0 || summary.bonusUnits > 0.0) {
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (summary.dividendIncome > 0.0) {
+                        HeroStat(
+                            "Dividend Income",
+                            FinanceMath.formatInr(summary.dividendIncome),
+                            valueColor = gainColor()
+                        )
+                    }
+                    if (summary.bonusUnits > 0.0) {
+                        HeroStat(
+                            "Bonus Units",
+                            String.format("%.3f", summary.bonusUnits)
+                        )
+                    }
+                }
+            }
             if (summary.holdings.any { !it.supportsTotalReturnAnalytics }) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "Includes IDCW/Bonus holdings: P&L and XIRR are NAV-price based and exclude distributions/bonus units.",
+                    "Includes IDCW/Bonus holdings: P&L/XIRR use NAV plus any recorded DIVIDEND/BONUS transactions.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -365,9 +385,24 @@ private fun HoldingCard(holding: HoldingSummary, onClick: () -> Unit) {
                     )
                     if (!holding.supportsTotalReturnAnalytics) {
                         Text(
-                            "NAV price only — P&L/XIRR exclude distributions & bonus units",
+                            "NAV price only — record DIVIDEND/BONUS txns to include payouts & bonus units",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (holding.dividendIncome > 0.0 || holding.bonusUnits > 0.0) {
+                        val extras = buildList {
+                            if (holding.dividendIncome > 0.0) {
+                                add("Div ${FinanceMath.formatInr(holding.dividendIncome)}")
+                            }
+                            if (holding.bonusUnits > 0.0) {
+                                add("Bonus ${String.format("%.3f", holding.bonusUnits)} units")
+                            }
+                        }.joinToString(" · ")
+                        Text(
+                            extras,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = gainColor()
                         )
                     }
                 }
@@ -399,7 +434,11 @@ private fun HoldingCard(holding: HoldingSummary, onClick: () -> Unit) {
 
 @Composable
 private fun TransactionCard(tx: PortfolioTransaction, onDelete: () -> Unit) {
-    val isBuy = tx.txType == TxType.BUY
+    val (badgeBg, badgeFg) = when (tx.txType) {
+        TxType.BUY, TxType.DIVIDEND -> gainBgColor() to gainColor()
+        TxType.SELL -> lossBgColor() to lossColor()
+        TxType.BONUS -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+    }
     CleanCard {
         Row(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -409,17 +448,29 @@ private fun TransactionCard(tx: PortfolioTransaction, onDelete: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     TagBadge(
                         text = tx.txType.label,
-                        containerColor = if (isBuy) gainBgColor() else lossBgColor(),
-                        contentColor = if (isBuy) gainColor() else lossColor()
+                        containerColor = badgeBg,
+                        contentColor = badgeFg
                     )
                     Text(tx.date.toString(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(tx.schemeName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    "${FinanceMath.formatInr(tx.amount, 2)} · ${String.format("%.4f", tx.units)} units @ ${FinanceMath.formatNav(tx.nav)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                when (tx.txType) {
+                    TxType.DIVIDEND -> Text(
+                        "${FinanceMath.formatInr(tx.amount, 2)} dividend income",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TxType.BONUS -> Text(
+                        "${String.format("%.4f", tx.units)} bonus units",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TxType.BUY, TxType.SELL -> Text(
+                        "${FinanceMath.formatInr(tx.amount, 2)} · ${String.format("%.4f", tx.units)} units @ ${FinanceMath.formatNav(tx.nav)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (tx.notes.isNotBlank()) {
                     Text(tx.notes, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -450,7 +501,8 @@ private fun AddTransactionDialog(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedScheme?.schemeCode, dateText) {
+    LaunchedEffect(selectedScheme?.schemeCode, dateText, txType) {
+        if (txType != TxType.BUY && txType != TxType.SELL) return@LaunchedEffect
         val code = selectedScheme?.schemeCode ?: return@LaunchedEffect
         val parsedDate = try { LocalDate.parse(dateText.trim()) } catch (_: Exception) { null } ?: return@LaunchedEffect
         val found = repository.getNavOnOrAfterDate(code, parsedDate)
@@ -483,11 +535,25 @@ private fun AddTransactionDialog(
                         Icon(Icons.Default.ArrowDropDown, contentDescription = null)
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     TxType.entries.forEach { t ->
                         FilterChip(
                             selected = txType == t,
-                            onClick = { txType = t },
+                            onClick = {
+                                if (txType != t) {
+                                    txType = t
+                                    errorMsg = null
+                                    navText = ""
+                                    unitsText = ""
+                                    amountText = when (t) {
+                                        TxType.BUY, TxType.SELL -> "10000"
+                                        TxType.DIVIDEND, TxType.BONUS -> ""
+                                    }
+                                }
+                            },
                             enabled = !isSaving,
                             label = { Text(t.label) }
                         )
@@ -501,43 +567,83 @@ private fun AddTransactionDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { txt ->
-                        amountText = txt.filter { it.isDigit() || it == '.' }
-                        unitsTextFor(amountText, navText)?.let { unitsText = it }
-                    },
-                    enabled = !isSaving,
-                    label = { Text("Amount (₹)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = navText,
-                        onValueChange = { txt ->
-                            navText = txt.filter { it.isDigit() || it == '.' }
-                            unitsTextFor(amountText, navText)?.let { unitsText = it }
-                        },
-                        enabled = !isSaving,
-                        label = { Text("NAV (₹)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = unitsText,
-                        onValueChange = { txt ->
-                            unitsText = txt.filter { it.isDigit() || it == '.' }
-                            amountTextFor(unitsText, navText)?.let { amountText = it }
-                        },
-                        enabled = !isSaving,
-                        label = { Text("Units") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                when (txType) {
+                    TxType.DIVIDEND -> {
+                        OutlinedTextField(
+                            value = amountText,
+                            onValueChange = { txt ->
+                                amountText = txt.filter { it.isDigit() || it == '.' }
+                            },
+                            enabled = !isSaving,
+                            label = { Text("Dividend amount (₹)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "Cash distribution received. Included in XIRR and dividend income.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TxType.BONUS -> {
+                        OutlinedTextField(
+                            value = unitsText,
+                            onValueChange = { txt ->
+                                unitsText = txt.filter { it.isDigit() || it == '.' }
+                            },
+                            enabled = !isSaving,
+                            label = { Text("Bonus units") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "Bonus units allotted at zero cost: lowers average cost per unit with no cash flow.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TxType.BUY, TxType.SELL -> {
+                        OutlinedTextField(
+                            value = amountText,
+                            onValueChange = { txt ->
+                                amountText = txt.filter { it.isDigit() || it == '.' }
+                                unitsTextFor(amountText, navText)?.let { unitsText = it }
+                            },
+                            enabled = !isSaving,
+                            label = { Text("Amount (₹)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = navText,
+                                onValueChange = { txt ->
+                                    navText = txt.filter { it.isDigit() || it == '.' }
+                                    unitsTextFor(amountText, navText)?.let { unitsText = it }
+                                },
+                                enabled = !isSaving,
+                                label = { Text("NAV (₹)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = unitsText,
+                                onValueChange = { txt ->
+                                    unitsText = txt.filter { it.isDigit() || it == '.' }
+                                    amountTextFor(unitsText, navText)?.let { amountText = it }
+                                },
+                                enabled = !isSaving,
+                                label = { Text("Units") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
                 OutlinedTextField(
                     value = notesText,

@@ -8,7 +8,9 @@ import java.time.LocalDate
  * Transactions are processed chronologically by (date, id) so that buys on the same date
  * that were recorded before a sell are available to it. SELL transactions never sell more
  * units than are held: excess units are ignored for both realized P&L and cash flows, and a
- * sell with no units held contributes nothing at all.
+ * sell with no units held contributes nothing at all. DIVIDEND transactions add cash income
+ * (and a positive XIRR cash flow); BONUS transactions add units at zero cost, reducing the
+ * average cost of held units without creating a cash flow.
  */
 object PortfolioMath {
 
@@ -18,7 +20,9 @@ object PortfolioMath {
         val unitsHeld: Double,
         val avgCostNav: Double,
         val realizedPnl: Double,
-        val cashFlows: List<CashFlow>
+        val cashFlows: List<CashFlow>,
+        val dividendIncome: Double = 0.0,
+        val bonusUnits: Double = 0.0
     )
 
     sealed interface SellValidation {
@@ -42,30 +46,52 @@ object PortfolioMath {
         var unitsHeld = 0.0
         var avgCostNav = 0.0
         var realizedPnl = 0.0
+        var dividendIncome = 0.0
+        var bonusUnits = 0.0
         val cashFlows = mutableListOf<CashFlow>()
 
         for (tx in ordered) {
-            if (tx.txType == TxType.BUY) {
-                val totalCostBefore = unitsHeld * avgCostNav
-                val newUnits = unitsHeld + tx.units
-                avgCostNav = if (newUnits > 0.0) (totalCostBefore + tx.amount) / newUnits else 0.0
-                unitsHeld = newUnits
-                cashFlows.add(CashFlow(tx.date, -tx.amount))
-            } else {
-                if (unitsHeld <= UNIT_EPSILON) {
-                    // Sell before any buy (or otherwise with no units available): ignore it.
-                    continue
+            when (tx.txType) {
+                TxType.BUY -> {
+                    val totalCostBefore = unitsHeld * avgCostNav
+                    val newUnits = unitsHeld + tx.units
+                    avgCostNav = if (newUnits > 0.0) (totalCostBefore + tx.amount) / newUnits else 0.0
+                    unitsHeld = newUnits
+                    cashFlows.add(CashFlow(tx.date, -tx.amount))
                 }
-                val sellUnits = minOf(tx.units, unitsHeld).coerceAtLeast(0.0)
-                if (sellUnits <= 0.0) continue
-                realizedPnl += (tx.nav - avgCostNav) * sellUnits
-                unitsHeld = (unitsHeld - sellUnits).coerceAtLeast(0.0)
-                if (unitsHeld < UNIT_EPSILON) {
-                    unitsHeld = 0.0
-                    avgCostNav = 0.0
+                TxType.DIVIDEND -> {
+                    val income = if (tx.amount.isFinite() && tx.amount > 0.0) tx.amount else 0.0
+                    if (income > 0.0) {
+                        dividendIncome += income
+                        cashFlows.add(CashFlow(tx.date, income))
+                    }
                 }
-                // Use the same canonical quantity as realized P&L for the cash flow.
-                cashFlows.add(CashFlow(tx.date, sellUnits * tx.nav))
+                TxType.BONUS -> {
+                    val bonus = if (tx.units.isFinite() && tx.units > 0.0) tx.units else 0.0
+                    // Bonus units are allotted against existing holdings; ignore stray rows with no holding.
+                    if (bonus > 0.0 && unitsHeld > UNIT_EPSILON) {
+                        val totalCostBefore = unitsHeld * avgCostNav
+                        unitsHeld += bonus
+                        avgCostNav = if (unitsHeld > 0.0) totalCostBefore / unitsHeld else 0.0
+                        bonusUnits += bonus
+                    }
+                }
+                TxType.SELL -> {
+                    if (unitsHeld <= UNIT_EPSILON) {
+                        // Sell before any buy (or otherwise with no units available): ignore it.
+                        continue
+                    }
+                    val sellUnits = minOf(tx.units, unitsHeld).coerceAtLeast(0.0)
+                    if (sellUnits <= 0.0) continue
+                    realizedPnl += (tx.nav - avgCostNav) * sellUnits
+                    unitsHeld = (unitsHeld - sellUnits).coerceAtLeast(0.0)
+                    if (unitsHeld < UNIT_EPSILON) {
+                        unitsHeld = 0.0
+                        avgCostNav = 0.0
+                    }
+                    // Use the same canonical quantity as realized P&L for the cash flow.
+                    cashFlows.add(CashFlow(tx.date, sellUnits * tx.nav))
+                }
             }
         }
 
@@ -73,9 +99,51 @@ object PortfolioMath {
             unitsHeld = unitsHeld,
             avgCostNav = avgCostNav,
             realizedPnl = realizedPnl,
-            cashFlows = cashFlows
+            cashFlows = cashFlows,
+            dividendIncome = dividendIncome,
+            bonusUnits = bonusUnits
         )
     }
+
+    /** Units held in [schemeCode] on [date] (inclusive), in canonical (date, id) order. */
+    fun unitsHeldOnDate(
+        transactions: List<PortfolioTransaction>,
+        schemeCode: Int,
+        date: LocalDate
+    ): Double = computeSchemePerformance(
+        transactions.filter { it.schemeCode == schemeCode && !it.date.isAfter(date) }
+    ).unitsHeld
+
+    /**
+     * True when at least one BUY has been recorded for [schemeCode] on or before [date].
+     * A dividend payout can arrive after a full redemption, so it only needs a prior holding
+     * history rather than units still held on the payout date.
+     */
+    fun hasHeldUnitsOnOrBefore(
+        transactions: List<PortfolioTransaction>,
+        schemeCode: Int,
+        date: LocalDate
+    ): Boolean = transactions.any {
+        it.schemeCode == schemeCode &&
+            !it.date.isAfter(date) &&
+            it.txType == TxType.BUY &&
+            it.units.isFinite() &&
+            it.units > UNIT_EPSILON
+    }
+
+    /**
+     * Latest positive NAV from a BUY/SELL transaction, used only when scheme metadata is
+     * unavailable. DIVIDEND/BONUS rows carry a zero NAV and must not zero out a holding.
+     */
+    fun latestTradeNav(transactions: List<PortfolioTransaction>): Double? =
+        transactions
+            .filter {
+                (it.txType == TxType.BUY || it.txType == TxType.SELL) &&
+                    it.nav.isFinite() &&
+                    it.nav > 0.0
+            }
+            .maxWithOrNull(compareBy({ it.date }, { it.id }))
+            ?.nav
 
     fun validateSell(
         existingTransactions: List<PortfolioTransaction>,
@@ -100,18 +168,28 @@ object PortfolioMath {
         var heldBefore = heldAtDate
         for (tx in schemeTxs) {
             if (!tx.date.isAfter(date)) continue
-            if (tx.txType == TxType.BUY) {
-                heldAfter += tx.units
-                heldBefore += tx.units
-                continue
+            when (tx.txType) {
+                TxType.DIVIDEND -> continue
+                TxType.BONUS -> {
+                    heldAfter = addBonusUnits(heldAfter, tx.units)
+                    heldBefore = addBonusUnits(heldBefore, tx.units)
+                    continue
+                }
+                TxType.BUY -> {
+                    heldAfter += tx.units
+                    heldBefore += tx.units
+                    continue
+                }
+                TxType.SELL -> {
+                    val validBefore = heldBefore > UNIT_EPSILON && tx.units <= heldBefore + UNIT_EPSILON
+                    val validAfter = heldAfter > UNIT_EPSILON && tx.units <= heldAfter + UNIT_EPSILON
+                    if (validBefore && !validAfter) {
+                        return SellValidation.InvalidatesLaterSell(tx.date, tx.units, heldAfter)
+                    }
+                    heldAfter = unitsAfterSell(heldAfter, tx.units)
+                    heldBefore = unitsAfterSell(heldBefore, tx.units)
+                }
             }
-            val validBefore = heldBefore > UNIT_EPSILON && tx.units <= heldBefore + UNIT_EPSILON
-            val validAfter = heldAfter > UNIT_EPSILON && tx.units <= heldAfter + UNIT_EPSILON
-            if (validBefore && !validAfter) {
-                return SellValidation.InvalidatesLaterSell(tx.date, tx.units, heldAfter)
-            }
-            heldAfter = unitsAfterSell(heldAfter, tx.units)
-            heldBefore = unitsAfterSell(heldBefore, tx.units)
         }
         return SellValidation.Valid
     }
@@ -130,16 +208,25 @@ object PortfolioMath {
         var unitsHeld = 0.0
         val oversold = mutableListOf<PortfolioTransaction>()
         for (tx in ordered) {
-            if (tx.txType == TxType.BUY) {
-                unitsHeld += tx.units
-            } else {
-                if (unitsHeld <= UNIT_EPSILON || tx.units > unitsHeld + UNIT_EPSILON) {
-                    oversold.add(tx)
+            when (tx.txType) {
+                TxType.BUY -> unitsHeld += tx.units
+                TxType.BONUS -> unitsHeld = addBonusUnits(unitsHeld, tx.units)
+                TxType.DIVIDEND -> Unit
+                TxType.SELL -> {
+                    if (unitsHeld <= UNIT_EPSILON || tx.units > unitsHeld + UNIT_EPSILON) {
+                        oversold.add(tx)
+                    }
+                    unitsHeld = unitsAfterSell(unitsHeld, tx.units)
                 }
-                unitsHeld = unitsAfterSell(unitsHeld, tx.units)
             }
         }
         return oversold
+    }
+
+    private fun addBonusUnits(unitsHeld: Double, bonusUnits: Double): Double {
+        if (unitsHeld <= UNIT_EPSILON) return unitsHeld
+        if (!bonusUnits.isFinite() || bonusUnits <= 0.0) return unitsHeld
+        return unitsHeld + bonusUnits
     }
 
     private fun unitsAfterSell(unitsHeld: Double, sellUnits: Double): Double {

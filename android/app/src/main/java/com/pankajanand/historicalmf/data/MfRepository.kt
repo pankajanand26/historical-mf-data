@@ -137,13 +137,15 @@ class MfRepository(private val context: Context) {
     }
 
     private fun getOrComputeFuzzyMatches(filter: SchemeFilter): List<Scheme> {
-        val key = "${filter.query.trim().lowercase()}|${filter.plan}|${filter.optionType}|${filter.sebiGroup?.name ?: "ALL"}|${filter.category}|${filter.amc}|${filter.sort.name}"
+        val key = "${filter.query.trim().lowercase()}|${filter.plan}|${filter.optionType}|${filter.sebiGroup?.name ?: "ALL"}|${filter.category}|${filter.amc}|${filter.sort.name}|${filter.minNavPoints ?: "ALL"}|${filter.sortByNavPointsDesc}"
         if (key == cachedFilterKey && cachedCatalogForSearch != null) {
             return cachedFuzzyResults
         }
         val catalog = cachedCatalogForSearch ?: dbHelper.searchSchemes(SchemeFilter(), limit = 50_000, offset = 0).also {
             cachedCatalogForSearch = it
         }
+        val minPoints = filter.minNavPoints
+        val navCounts = minPoints?.let { dbHelper.getNavCountsByScheme() }
         val prefiltered = catalog.filter { s ->
             (filter.plan == "All" || s.plan == filter.plan) &&
                 (filter.optionType == "All" || s.optionType == filter.optionType) &&
@@ -151,6 +153,7 @@ class MfRepository(private val context: Context) {
                 // payout-day NAV drops never rank as losses.
                 (filter.sort != SortOption.DAY_CHANGE_DESC && filter.sort != SortOption.DAY_CHANGE_ASC ||
                     s.optionType.equals("Growth", ignoreCase = true)) &&
+                (minPoints == null || (navCounts?.get(s.schemeCode) ?: 0) >= minPoints) &&
                 (filter.sebiGroup == null || s.sebiGroup == filter.sebiGroup) &&
                 (filter.category == "All" || s.shortCategory == filter.category) &&
                 (filter.amc == "All" || s.amc == filter.amc)
@@ -570,6 +573,8 @@ class MfRepository(private val context: Context) {
         val holdings = mutableListOf<HoldingSummary>()
         val portfolioCashFlows = mutableListOf<CashFlow>()
         var totalRealized = 0.0
+        var totalDividendIncome = 0.0
+        var totalBonusUnits = 0.0
         val today = LocalDate.now()
 
         for ((code, schemeTxs) in grouped) {
@@ -581,9 +586,11 @@ class MfRepository(private val context: Context) {
             portfolioCashFlows.addAll(performance.cashFlows)
 
             totalRealized += realizedForScheme
+            totalDividendIncome += performance.dividendIncome
+            totalBonusUnits += performance.bonusUnits
 
             if (unitsHeld > PortfolioMath.UNIT_EPSILON) {
-                val latestNav = scheme?.latestNav ?: schemeTxs.last().nav
+                val latestNav = scheme?.latestNav ?: PortfolioMath.latestTradeNav(schemeTxs) ?: 0.0
                 val prevNav = scheme?.prevNav
                 val currentVal = unitsHeld * latestNav
                 val investedVal = unitsHeld * avgCostNav
@@ -616,7 +623,9 @@ class MfRepository(private val context: Context) {
                         realizedPnl = realizedForScheme,
                         dayChangeValue = dayChange,
                         xirrPercent = xirr,
-                        optionType = scheme?.optionType ?: ""
+                        optionType = scheme?.optionType ?: "",
+                        dividendIncome = performance.dividendIncome,
+                        bonusUnits = performance.bonusUnits
                     )
                 )
             }
@@ -646,6 +655,8 @@ class MfRepository(private val context: Context) {
             dayChangeValue = totalDayChange,
             dayChangePercent = totalDayChangePct,
             xirrPercent = portfolioXirr,
+            dividendIncome = totalDividendIncome,
+            bonusUnits = totalBonusUnits,
             holdings = holdings.sortedByDescending { it.currentValue },
             categoryAllocation = buildAllocation(holdings, totalCurrent) { it.category },
             amcAllocation = buildAllocation(holdings, totalCurrent) { it.amc }

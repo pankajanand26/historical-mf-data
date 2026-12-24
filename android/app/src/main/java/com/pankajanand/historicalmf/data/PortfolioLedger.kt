@@ -24,21 +24,49 @@ class PortfolioLedger(private val store: PortfolioTransactionStore) {
     fun getAllTransactions(): List<PortfolioTransaction> = store.getAllTransactions()
 
     fun addTransaction(tx: PortfolioTransaction): Long = synchronized(writeLock) {
-        if (!tx.units.isFinite() || tx.units <= 0.0) {
-            throw IllegalArgumentException("Enter valid units.")
-        }
-        if (!tx.nav.isFinite() || tx.nav <= 0.0) {
-            throw IllegalArgumentException("Enter a valid NAV.")
-        }
-        if (!tx.amount.isFinite() || tx.amount <= 0.0) {
-            throw IllegalArgumentException("Enter a valid amount.")
-        }
-        if (tx.txType == TxType.SELL) {
-            sellValidationMessage(store.getAllTransactions(), tx.schemeCode, tx.date, tx.units)?.let {
-                throw IllegalArgumentException(it)
+        val normalized = when (tx.txType) {
+            TxType.DIVIDEND -> {
+                if (!tx.amount.isFinite() || tx.amount <= 0.0) {
+                    throw IllegalArgumentException("Enter a valid amount.")
+                }
+                if (!PortfolioMath.hasHeldUnitsOnOrBefore(store.getAllTransactions(), tx.schemeCode, tx.date)) {
+                    throw IllegalArgumentException(
+                        "Cannot record dividend: no units have been held in this fund on or before ${tx.date}."
+                    )
+                }
+                tx.copy(nav = 0.0, units = 0.0)
+            }
+            TxType.BONUS -> {
+                if (!tx.units.isFinite() || tx.units <= 0.0) {
+                    throw IllegalArgumentException("Enter valid units.")
+                }
+                val unitsHeld = PortfolioMath.unitsHeldOnDate(store.getAllTransactions(), tx.schemeCode, tx.date)
+                if (unitsHeld <= PortfolioMath.UNIT_EPSILON) {
+                    throw IllegalArgumentException(
+                        "Cannot record bonus units: no units are held in this fund on ${tx.date}."
+                    )
+                }
+                tx.copy(amount = 0.0, nav = 0.0)
+            }
+            TxType.BUY, TxType.SELL -> {
+                if (!tx.units.isFinite() || tx.units <= 0.0) {
+                    throw IllegalArgumentException("Enter valid units.")
+                }
+                if (!tx.nav.isFinite() || tx.nav <= 0.0) {
+                    throw IllegalArgumentException("Enter a valid NAV.")
+                }
+                if (!tx.amount.isFinite() || tx.amount <= 0.0) {
+                    throw IllegalArgumentException("Enter a valid amount.")
+                }
+                if (tx.txType == TxType.SELL) {
+                    sellValidationMessage(store.getAllTransactions(), tx.schemeCode, tx.date, tx.units)?.let {
+                        throw IllegalArgumentException(it)
+                    }
+                }
+                tx
             }
         }
-        val inserted = store.insertTransaction(tx)
+        val inserted = store.insertTransaction(normalized)
         if (inserted < 0) throw IllegalStateException("Could not save transaction.")
         inserted
     }

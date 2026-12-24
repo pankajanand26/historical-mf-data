@@ -264,7 +264,7 @@ fun HomeScreen(
                                     }
                                     if (portfolio.holdings.any { !it.supportsTotalReturnAnalytics }) {
                                         Text(
-                                            "excl. IDCW payouts/bonus units in NAV",
+                                            "NAV price basis; record DIVIDEND/BONUS txns to include payouts",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

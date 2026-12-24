@@ -117,7 +117,11 @@ data class SchemeFilter(
     val sebiGroup: SebiGroup? = null,
     val category: String = "All", // Official SEBI category name
     val amc: String = "All",
-    val sort: SortOption = SortOption.NAME_ASC
+    val sort: SortOption = SortOption.NAME_ASC,
+    /** When set, only schemes with at least this many stored NAV points are returned. */
+    val minNavPoints: Int? = null,
+    /** Orders blank-query results by stored NAV history size (descending). */
+    val sortByNavPointsDesc: Boolean = false
 ) {
     val activeFilterCount: Int
         get() = listOf(plan != "All", optionType != "All", sebiGroup != null, category != "All", amc != "All").count { it }
@@ -328,7 +332,14 @@ data class ProjectionResult(
 
 enum class TxType(val label: String) {
     BUY("BUY"),
-    SELL("SELL")
+    SELL("SELL"),
+    DIVIDEND("DIVIDEND"),
+    BONUS("BONUS");
+
+    companion object {
+        fun fromStored(raw: String?): TxType =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: BUY
+    }
 }
 
 data class PortfolioTransaction(
@@ -361,9 +372,13 @@ data class HoldingSummary(
     val dayChangeValue: Double,
     val xirrPercent: Double?,
     /** Canonical option of the held scheme ("" for legacy/test constructions). */
-    val optionType: String = ""
+    val optionType: String = "",
+    /** Recorded cash distributions for this scheme (DIVIDEND transactions). */
+    val dividendIncome: Double = 0.0,
+    /** Recorded bonus units allotted for this scheme (BONUS transactions). */
+    val bonusUnits: Double = 0.0
 ) {
-    /** False for IDCW/Bonus holdings: XIRR/P&L exclude distributions and bonus units. */
+    /** False for IDCW/Bonus holdings: XIRR/P&L omit unrecorded distributions and bonus units. */
     val supportsTotalReturnAnalytics: Boolean
         get() = ReturnBasis.forOptionType(optionType).supportsTotalReturnAnalytics
 }
@@ -383,6 +398,10 @@ data class PortfolioSummary(
     val dayChangeValue: Double = 0.0,
     val dayChangePercent: Double = 0.0,
     val xirrPercent: Double? = null,
+    /** Total recorded cash distributions across all portfolio schemes. */
+    val dividendIncome: Double = 0.0,
+    /** Total recorded bonus units allotted across all portfolio schemes. */
+    val bonusUnits: Double = 0.0,
     val holdings: List<HoldingSummary> = emptyList(),
     val categoryAllocation: List<AllocationSlice> = emptyList(),
     val amcAllocation: List<AllocationSlice> = emptyList()

@@ -323,4 +323,178 @@ class PortfolioLedgerTest {
         assertEquals("Enter valid units.", error)
         assertEquals(1, store.transactions.size)
     }
+
+    @Test
+    fun addTransactionStoresDividendWithoutNavOrUnits() {
+        val store = FakePortfolioTransactionStore(
+            listOf(tx(1, TxType.BUY, "2025-01-01", 10_000.0, 100.0, 100.0))
+        )
+        val ledger = PortfolioLedger(store)
+
+        val id = ledger.addTransaction(
+            tx(0, TxType.DIVIDEND, "2025-06-01", 500.0, 0.0, 0.0)
+        )
+
+        assertEquals(2L, id)
+        val stored = store.transactions.last()
+        assertEquals(TxType.DIVIDEND, stored.txType)
+        assertEquals(500.0, stored.amount, 1e-9)
+        assertEquals(0.0, stored.nav, 1e-9)
+        assertEquals(0.0, stored.units, 1e-9)
+    }
+
+    @Test
+    fun addTransactionRejectsDividendWithoutPriorHolding() {
+        val store = FakePortfolioTransactionStore(
+            listOf(tx(1, TxType.BUY, "2025-07-01", 10_000.0, 100.0, 100.0))
+        )
+        val ledger = PortfolioLedger(store)
+
+        try {
+            ledger.addTransaction(tx(0, TxType.DIVIDEND, "2025-06-01", 500.0, 0.0, 0.0))
+            fail("Expected IllegalArgumentException")
+        } catch (e: IllegalArgumentException) {
+            assertEquals(
+                "Cannot record dividend: no units have been held in this fund on or before 2025-06-01.",
+                e.message
+            )
+        }
+        assertEquals(1, store.transactions.size)
+    }
+
+    @Test
+    fun addTransactionAllowsDividendAfterFullRedemption() {
+        val store = FakePortfolioTransactionStore(
+            listOf(
+                tx(1, TxType.BUY, "2025-01-01", 10_000.0, 100.0, 100.0),
+                tx(2, TxType.SELL, "2025-02-01", 12_000.0, 120.0, 100.0)
+            )
+        )
+        val ledger = PortfolioLedger(store)
+
+        val error = ledger.addTransactionOrError(
+            tx(0, TxType.DIVIDEND, "2025-03-01", 500.0, 0.0, 0.0)
+        )
+
+        assertNull(error)
+        assertEquals(3, store.transactions.size)
+    }
+
+    @Test
+    fun addTransactionRejectsInvalidDividendAmount() {
+        val store = FakePortfolioTransactionStore()
+        val ledger = PortfolioLedger(store)
+
+        for (amount in listOf(Double.NaN, Double.POSITIVE_INFINITY, 0.0, -10.0)) {
+            val error = ledger.addTransactionOrError(
+                tx(0, TxType.DIVIDEND, "2025-06-01", amount, 0.0, 0.0)
+            )
+            assertEquals("Enter a valid amount.", error)
+        }
+        assertTrue(store.transactions.isEmpty())
+    }
+
+    @Test
+    fun addTransactionStoresBonusWithoutAmountOrNav() {
+        val store = FakePortfolioTransactionStore(
+            listOf(tx(1, TxType.BUY, "2025-01-01", 10_000.0, 100.0, 100.0))
+        )
+        val ledger = PortfolioLedger(store)
+
+        val id = ledger.addTransaction(
+            tx(0, TxType.BONUS, "2025-06-01", 0.0, 0.0, 25.0)
+        )
+
+        assertEquals(2L, id)
+        val stored = store.transactions.last()
+        assertEquals(TxType.BONUS, stored.txType)
+        assertEquals(0.0, stored.amount, 1e-9)
+        assertEquals(0.0, stored.nav, 1e-9)
+        assertEquals(25.0, stored.units, 1e-9)
+    }
+
+    @Test
+    fun addTransactionRejectsBonusWithNoUnitsHeldOnDate() {
+        val store = FakePortfolioTransactionStore(
+            listOf(
+                tx(1, TxType.BUY, "2025-01-01", 10_000.0, 100.0, 100.0),
+                tx(2, TxType.SELL, "2025-02-01", 12_000.0, 120.0, 100.0)
+            )
+        )
+        val ledger = PortfolioLedger(store)
+
+        try {
+            ledger.addTransaction(tx(0, TxType.BONUS, "2025-03-01", 0.0, 0.0, 25.0))
+            fail("Expected IllegalArgumentException")
+        } catch (e: IllegalArgumentException) {
+            assertEquals(
+                "Cannot record bonus units: no units are held in this fund on 2025-03-01.",
+                e.message
+            )
+        }
+        assertEquals(2, store.transactions.size)
+    }
+
+    @Test
+    fun addTransactionAllowsBonusOnSameDateAsBuy() {
+        val store = FakePortfolioTransactionStore(
+            listOf(tx(1, TxType.BUY, "2025-01-01", 10_000.0, 100.0, 100.0))
+        )
+        val ledger = PortfolioLedger(store)
+
+        val error = ledger.addTransactionOrError(
+            tx(0, TxType.BONUS, "2025-01-01", 0.0, 0.0, 25.0)
+        )
+
+        assertNull(error)
+        assertEquals(2, store.transactions.size)
+    }
+
+    @Test
+    fun addTransactionRejectsInvalidBonusUnits() {
+        val store = FakePortfolioTransactionStore()
+        val ledger = PortfolioLedger(store)
+
+        for (units in listOf(Double.NaN, Double.POSITIVE_INFINITY, 0.0, -5.0)) {
+            val error = ledger.addTransactionOrError(
+                tx(0, TxType.BONUS, "2025-06-01", 0.0, 0.0, units)
+            )
+            assertEquals("Enter valid units.", error)
+        }
+        assertTrue(store.transactions.isEmpty())
+    }
+
+    @Test
+    fun deleteBonusTransactionReportsLaterSellItInvalidates() {
+        val store = FakePortfolioTransactionStore(
+            listOf(
+                tx(1, TxType.BUY, "2025-01-01", 1_000.0, 100.0, 10.0),
+                tx(2, TxType.BONUS, "2025-01-02", 0.0, 0.0, 10.0),
+                tx(3, TxType.SELL, "2025-02-01", 1_500.0, 100.0, 15.0)
+            )
+        )
+        val ledger = PortfolioLedger(store)
+
+        val invalidated = ledger.deleteTransaction(2)
+
+        assertEquals(listOf(3L), invalidated.map { it.id })
+        assertEquals(listOf(1L, 3L), store.transactions.map { it.id })
+    }
+
+    @Test
+    fun deleteDividendTransactionDoesNotInvalidateSells() {
+        val store = FakePortfolioTransactionStore(
+            listOf(
+                tx(1, TxType.BUY, "2025-01-01", 1_000.0, 100.0, 10.0),
+                tx(2, TxType.SELL, "2025-02-01", 1_500.0, 150.0, 10.0),
+                tx(3, TxType.DIVIDEND, "2025-03-01", 100.0, 0.0, 0.0)
+            )
+        )
+        val ledger = PortfolioLedger(store)
+
+        val invalidated = ledger.deleteTransaction(3)
+
+        assertTrue(invalidated.isEmpty())
+        assertEquals(listOf(1L, 2L), store.transactions.map { it.id })
+    }
 }

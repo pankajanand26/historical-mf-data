@@ -26,26 +26,69 @@ internal fun parseTransactionForm(
     val date = try { LocalDate.parse(dateText.trim()) } catch (_: Exception) { null }
     val nav = navText.toFiniteDoubleOrNull()
     val amount = amountText.toFiniteDoubleOrNull()
-    val units = unitsText.toFiniteDoubleOrNull()
-        ?: if (amount != null && nav != null && nav > 0) amount / nav else null
+    val enteredUnits = unitsText.toFiniteDoubleOrNull()
     return when {
         scheme == null -> TransactionFormResult.Invalid("Please choose a mutual fund.")
         date == null -> TransactionFormResult.Invalid("Enter date as YYYY-MM-DD.")
-        nav == null || nav <= 0 -> TransactionFormResult.Invalid("Enter a valid NAV.")
-        amount == null || amount <= 0 -> TransactionFormResult.Invalid("Enter a valid amount.")
-        units == null || !units.isFinite() || units <= 0 -> TransactionFormResult.Invalid("Enter valid units.")
-        else -> TransactionFormResult.Valid(
-            PortfolioTransaction(
-                schemeCode = scheme.schemeCode,
-                schemeName = scheme.schemeName,
-                txType = txType,
-                date = date,
-                amount = amount,
-                nav = nav,
-                units = units,
-                notes = notesText.trim()
-            )
-        )
+        txType == TxType.DIVIDEND -> {
+            if (amount == null || amount <= 0) {
+                TransactionFormResult.Invalid("Enter a valid amount.")
+            } else {
+                TransactionFormResult.Valid(
+                    PortfolioTransaction(
+                        schemeCode = scheme.schemeCode,
+                        schemeName = scheme.schemeName,
+                        txType = txType,
+                        date = date,
+                        amount = amount,
+                        nav = 0.0,
+                        units = 0.0,
+                        notes = notesText.trim()
+                    )
+                )
+            }
+        }
+        txType == TxType.BONUS -> {
+            val units = enteredUnits
+            if (units == null || units <= 0) {
+                TransactionFormResult.Invalid("Enter valid units.")
+            } else {
+                TransactionFormResult.Valid(
+                    PortfolioTransaction(
+                        schemeCode = scheme.schemeCode,
+                        schemeName = scheme.schemeName,
+                        txType = txType,
+                        date = date,
+                        amount = 0.0,
+                        nav = 0.0,
+                        units = units,
+                        notes = notesText.trim()
+                    )
+                )
+            }
+        }
+        else -> {
+            val units = enteredUnits
+                ?: if (amount != null && nav != null && nav > 0) amount / nav else null
+            when {
+                nav == null || nav <= 0 -> TransactionFormResult.Invalid("Enter a valid NAV.")
+                amount == null || amount <= 0 -> TransactionFormResult.Invalid("Enter a valid amount.")
+                units == null || !units.isFinite() || units <= 0 ->
+                    TransactionFormResult.Invalid("Enter valid units.")
+                else -> TransactionFormResult.Valid(
+                    PortfolioTransaction(
+                        schemeCode = scheme.schemeCode,
+                        schemeName = scheme.schemeName,
+                        txType = txType,
+                        date = date,
+                        amount = amount,
+                        nav = nav,
+                        units = units,
+                        notes = notesText.trim()
+                    )
+                )
+            }
+        }
     }
 }
 

@@ -61,6 +61,17 @@ import kotlin.math.abs
 
 private val chartDateFmt = DateTimeFormatter.ofPattern("dd MMM yy")
 
+/**
+ * Tooltip label for the change from the visible range start to the scrubbed NAV point.
+ * Non-Growth plans label it as a NAV price return because AMFI history omits distributions/bonus units.
+ */
+internal fun chartPeriodReturnLabel(percent: Double, priceReturnOnly: Boolean): String =
+    if (priceReturnOnly) {
+        "Period NAV price return ${FinanceMath.formatPercent(percent)}"
+    } else {
+        "Period ${FinanceMath.formatPercent(percent)}"
+    }
+
 private fun findNearestEpochIndex(epochs: DoubleArray, targetEpoch: Double): Int {
     if (epochs.isEmpty()) return 0
     var bestIdx = 0
@@ -146,6 +157,8 @@ private fun DrawScope.drawChartTooltip(
 
 /**
  * Interactive touch-scrubbable NAV history line + gradient area chart with dotted crosshair & tooltip.
+ * Set [priceReturnOnly] for non-Growth plans so the tooltip labels its period change as a
+ * NAV price return (payouts/bonus units are excluded from NAV history).
  */
 @Composable
 fun NavHistoryChart(
@@ -153,6 +166,7 @@ fun NavHistoryChart(
     modifier: Modifier = Modifier,
     overlaySeries: List<NavPoint>? = null,
     overlayLabel: String = FinanceMath.formatCategoryOverlayLabel(null),
+    priceReturnOnly: Boolean = false,
     onScrub: ((NavPoint?) -> Unit)? = null
 ) {
     if (points.size < 2) {
@@ -348,7 +362,7 @@ fun NavHistoryChart(
                 )
                 val absPct = FinanceMath.calculateAbsoluteReturn(points.first().nav, pt.nav)
                 if (absPct != null) {
-                    tipLines.add("Period ${FinanceMath.formatPercent(absPct)}" to onSurface)
+                    tipLines.add(chartPeriodReturnLabel(absPct, priceReturnOnly) to onSurface)
                 }
                 if (validOverlay != null) {
                     FinanceMath.interpolateNavAtDate(validOverlay, pt.date)?.let { ovNav ->

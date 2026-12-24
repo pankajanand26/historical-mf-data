@@ -420,6 +420,7 @@ fun SchemeDetailScreen(
                         points = chartPoints,
                         overlaySeries = visibleCategoryOverlay,
                         overlayLabel = categoryOverlayLabel,
+                        priceReturnOnly = !s.supportsTotalReturnAnalytics,
                         onScrub = { scrubbedPoint = it }
                     )
                     Spacer(Modifier.height(12.dp))

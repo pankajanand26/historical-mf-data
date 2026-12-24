@@ -343,24 +343,16 @@ fun SchemePickerDialog(
         navCounts = repository.getNavCountsByScheme()
     }
 
-    LaunchedEffect(query, withHistoryOnly, navCounts, growthOnly) {
+    LaunchedEffect(query, withHistoryOnly, growthOnly) {
         if (query.isNotEmpty()) delay(150)
         val filter = SchemeFilter(
             query = query,
-            optionType = if (growthOnly) "Growth" else "All"
+            optionType = if (growthOnly) "Growth" else "All",
+            minNavPoints = if (withHistoryOnly) 12 else null,
+            sortByNavPointsDesc = withHistoryOnly && query.isBlank()
         )
-        if (withHistoryOnly && navCounts.isNotEmpty()) {
-            val all = repository.searchSchemes(filter, limit = 10_000, offset = 0)
-            val filtered = all.filter { (navCounts[it.schemeCode] ?: 0) >= 12 }
-                .let { list ->
-                    if (query.isBlank()) list.sortedByDescending { navCounts[it.schemeCode] ?: 0 } else list
-                }
-            totalCount = filtered.size
-            results = filtered.take(120)
-        } else {
-            totalCount = repository.countSchemes(filter)
-            results = repository.searchSchemes(filter, limit = 100, offset = 0)
-        }
+        totalCount = repository.countSchemes(filter)
+        results = repository.searchSchemes(filter, limit = 100, offset = 0)
     }
 
     Dialog(onDismissRequest = onDismiss) {
