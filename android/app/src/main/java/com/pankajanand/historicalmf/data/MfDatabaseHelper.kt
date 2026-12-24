@@ -529,6 +529,7 @@ class MfDatabaseHelper(private val context: Context) :
             FROM compare_list c
             INNER JOIN scheme_data s ON s.scheme_code = c.scheme_code
             LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
+            WHERE LOWER(s.option_type) = 'growth'
             ORDER BY c.added_at ASC
         """.trimIndent()
         return db.rawQuery(sql, null).use { c ->
@@ -545,7 +546,14 @@ class MfDatabaseHelper(private val context: Context) :
             db.delete("compare_list", "scheme_code = ?", arrayOf(schemeCode.toString()))
             return false to null
         }
-        val count = db.rawQuery("SELECT COUNT(*) FROM compare_list", null).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val count = db.rawQuery(
+            """
+            SELECT COUNT(*) FROM compare_list c
+            INNER JOIN scheme_data s ON s.scheme_code = c.scheme_code
+            WHERE LOWER(s.option_type) = 'growth'
+            """.trimIndent(),
+            null
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
         if (count >= 4) {
             return false to "You can compare up to 4 funds at once."
         }

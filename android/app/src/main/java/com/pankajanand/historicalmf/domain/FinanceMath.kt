@@ -8,6 +8,15 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sqrt
 
+/**
+ * NAV-based mutual fund calculations.
+ *
+ * Every return, CAGR, XIRR, volatility, drawdown and capture calculation here operates on
+ * a NAV series. Only Growth-option NAVs approximate total return; IDCW/Bonus NAVs drop on
+ * distributions/bonus issues that are absent from AMFI history. Callers must gate
+ * return analytics with [Scheme.supportsTotalReturnAnalytics] so non-Growth plans are
+ * labelled/shown as NAV price history rather than treated as total returns.
+ */
 object FinanceMath {
 
     // ~1 year allowing for weekend/holiday drift at a calendar-year range boundary.
@@ -829,6 +838,25 @@ object FinanceMath {
         return alignedDirect to alignedRegular
     }
 
+    private fun emptyDirectRegularComparison(
+        directScheme: Scheme,
+        regularScheme: Scheme,
+        isViewingDirect: Boolean
+    ) = DirectRegularComparison(
+        directScheme = directScheme,
+        regularScheme = regularScheme,
+        isViewingDirect = isViewingDirect,
+        oneYearGapPct = null,
+        threeYearCagrGapPct = null,
+        fiveYearCagrGapPct = null,
+        fiveYearLumpsumExtraInr = null,
+        fiveYearSipExtraInr = null,
+        fiveYearLumpsumDirectValue = null,
+        fiveYearLumpsumRegularValue = null,
+        fiveYearSipDirectValue = null,
+        fiveYearSipRegularValue = null
+    )
+
     fun calculateDirectRegularComparison(
         directScheme: Scheme,
         directHistory: List<NavPoint>,
@@ -836,22 +864,15 @@ object FinanceMath {
         regularHistory: List<NavPoint>,
         isViewingDirect: Boolean
     ): DirectRegularComparison {
+        // Direct vs Regular gaps rely on NAV changes approximating total return. IDCW/Bonus
+        // distributions or bonus units are absent from NAV history, so refuse the comparison
+        // instead of reporting a distorted cost gap.
+        if (!directScheme.supportsTotalReturnAnalytics || !regularScheme.supportsTotalReturnAnalytics) {
+            return emptyDirectRegularComparison(directScheme, regularScheme, isViewingDirect)
+        }
         val aligned = alignHistoriesByDate(directHistory, regularHistory)
         if (aligned == null) {
-            return DirectRegularComparison(
-                directScheme = directScheme,
-                regularScheme = regularScheme,
-                isViewingDirect = isViewingDirect,
-                oneYearGapPct = null,
-                threeYearCagrGapPct = null,
-                fiveYearCagrGapPct = null,
-                fiveYearLumpsumExtraInr = null,
-                fiveYearSipExtraInr = null,
-                fiveYearLumpsumDirectValue = null,
-                fiveYearLumpsumRegularValue = null,
-                fiveYearSipDirectValue = null,
-                fiveYearSipRegularValue = null
-            )
+            return emptyDirectRegularComparison(directScheme, regularScheme, isViewingDirect)
         }
         val (alignedDirect, alignedRegular) = aligned
         val dRet = calculateReturnsSummary(alignedDirect)

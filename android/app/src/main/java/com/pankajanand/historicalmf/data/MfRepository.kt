@@ -177,11 +177,15 @@ class MfRepository(private val context: Context) {
     /**
      * Automatically finds the opposite plan variant (Direct <-> Regular) for the same fund
      * and computes 1Y/3Y/5Y return gaps plus 5Y ₹1L lumpsum and ₹10k/mo SIP wealth impact.
+     *
+     * Returns null for non-Growth plans: IDCW/Bonus NAV price returns omit distributions or
+     * bonus units, so the apparent Direct/Regular cost gap would be distorted.
      */
     suspend fun getDirectRegularComparison(
         scheme: Scheme,
         schemeHistory: List<NavPoint>
     ): com.pankajanand.historicalmf.domain.DirectRegularComparison? = withContext(Dispatchers.IO) {
+        if (!scheme.supportsTotalReturnAnalytics) return@withContext null
         val targetPlan = when (scheme.plan) {
             "Direct" -> "Regular"
             "Regular" -> "Direct"
@@ -240,11 +244,15 @@ class MfRepository(private val context: Context) {
     /**
      * Computes peer ranking (1Y / 3Y / 5Y rank & Top X%) and returns peer histories
      * for drawing the Category Average overlay curve on the NAV chart.
+     *
+     * Restricted to Growth plans: ranking IDCW/Bonus NAV price returns would compare
+     * NAVs depressed by payouts/bonus units rather than investor total returns.
      */
     suspend fun getCategoryPeersAnalytics(
         scheme: Scheme,
         schemeHistory: List<NavPoint>
     ): Pair<com.pankajanand.historicalmf.domain.CategoryPeerRanking?, List<List<NavPoint>>> = withContext(Dispatchers.IO) {
+        if (!scheme.supportsTotalReturnAnalytics) return@withContext (null to emptyList())
         if (scheme.category.isBlank() || schemeHistory.size < 2) return@withContext (null to emptyList())
         val sebiInfo = com.pankajanand.historicalmf.domain.SebiCategories.classify(scheme.category)
         val matchedRaw = com.pankajanand.historicalmf.domain.SebiCategories.matchingRawCategories(
@@ -335,7 +343,18 @@ class MfRepository(private val context: Context) {
     suspend fun getCompareSchemes(): List<Scheme> =
         withContext(Dispatchers.IO) { dbHelper.getCompareSchemes() }
 
+    /**
+     * Toggles [schemeCode] in the compare list. Adding a non-Growth plan is rejected with
+     * a user-facing reason because NAV price returns exclude IDCW/Bonus distributions;
+     * existing (legacy) entries can still be removed.
+     */
     suspend fun toggleCompare(schemeCode: Int): Pair<Boolean, String?> = withContext(Dispatchers.IO) {
+        val scheme = dbHelper.getSchemeByCode(schemeCode)
+        if (scheme == null) return@withContext false to "Scheme not found."
+        if (!scheme.isCompared && !scheme.supportsTotalReturnAnalytics) {
+            val label = scheme.optionType.ifBlank { "IDCW/Bonus" }
+            return@withContext false to "Compare analytics are available for Growth plans only. $label NAV price returns exclude distributions and bonus units."
+        }
         val res = dbHelper.toggleCompare(schemeCode)
         notifyChanged()
         res

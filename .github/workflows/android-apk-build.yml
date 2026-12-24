@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.6.5
+          TAG: android-v1.6.6
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.6.5" \
-              --notes "Fixes category average overlay timing/staleness bias (#15): peers are now aligned to common month-end NAVs (last NAV per calendar month) from a single consistent window base date instead of base NAVs picked within ±45 days of the target start, and peers missing any month of the window are dropped so the averaged peer set stays constant — removing the look-ahead base, the 65-day stale forward-fill, and per-date subset discontinuities. The overlay requires at least 3 month-ends (no stub on 1M/short windows; the Cat Avg chip hides when unavailable), labels the surviving peer count (e.g. Cat Avg (12 peers)), interpolates tooltip values on the drawn line, trims the fund series to the overlay start while visible, and clears stale scrub state on range/toggle changes. Adds regression tests for differing peer start/end dates, stale/early-in-month peers, daily-data last-in-month selection, interpolation, peer-count labelling, and 1M/3M/1Y range behaviour. Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
+              --title "MF Explorer Android v1.6.6" \
+              --notes "Fixes IDCW/Bonus return basis (#16): only Growth-plan NAVs approximate total return; IDCW/Bonus/Other NAV changes exclude distributions and bonus units because AMFI NAV history has no payout data. Category peer rankings/average overlay, Direct vs Regular comparisons, historical returns/risk/drawdown/capture/consistency/rolling/heatmap analytics, compare list metrics, and historical SIP/lumpsum backtests are restricted to Growth plans. Non-Growth plans remain searchable and watchlistable, show their NAV chart with a prominent 'NAV price return only' notice, and are explicitly labelled NAV price return / NAV price CAGR; compare, benchmark and backtest pickers filter to Growth plans (with an explanatory message if a non-Growth plan is added via an old watchlist/compare entry). Adds ReturnBasis unit tests for Growth/IDCW/Bonus/Other classification and refusal of Direct/Regular comparisons for non-Growth plans, documents the return-basis limitation in the Android README, and bumps to v1.6.6. Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
           fi

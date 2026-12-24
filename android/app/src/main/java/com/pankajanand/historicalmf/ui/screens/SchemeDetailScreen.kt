@@ -62,6 +62,8 @@ import com.pankajanand.historicalmf.domain.FreefincalCaptureResult
 import com.pankajanand.historicalmf.domain.FreefincalConsistencyResult
 import com.pankajanand.historicalmf.domain.FreefincalUlcerScoreResult
 import com.pankajanand.historicalmf.domain.NavPoint
+import com.pankajanand.historicalmf.domain.ReturnsSummary
+import com.pankajanand.historicalmf.domain.RiskMetrics
 import com.pankajanand.historicalmf.domain.RollingReturnPoint
 import com.pankajanand.historicalmf.domain.RollingWindow
 import com.pankajanand.historicalmf.domain.Scheme
@@ -71,6 +73,7 @@ import com.pankajanand.historicalmf.ui.components.CleanCard
 import com.pankajanand.historicalmf.ui.components.DrawdownChart
 import com.pankajanand.historicalmf.ui.components.MonthlyReturnHeatmap
 import com.pankajanand.historicalmf.ui.components.NavHistoryChart
+import com.pankajanand.historicalmf.ui.components.NavPriceReturnNotice
 import com.pankajanand.historicalmf.ui.components.RangeSelectorRow
 import com.pankajanand.historicalmf.ui.components.ReturnDistributionBars
 import com.pankajanand.historicalmf.ui.components.RollingReturnsChart
@@ -117,12 +120,16 @@ fun SchemeDetailScreen(
     var benchmarkHistory by remember { mutableStateOf<List<NavPoint>>(emptyList()) }
     var showBenchmarkPicker by remember { mutableStateOf(false) }
 
+    // Non-Growth plans (IDCW/Bonus/Other) provide NAV price history only: AMFI history has
+    // no distribution or bonus-unit data, so all return/risk/capture analytics are hidden.
+    val analyticsEnabled = scheme?.supportsTotalReturnAnalytics == true
+
     LaunchedEffect(schemeCode, dataVersion) {
         val loadedScheme = repository.getSchemeByCode(schemeCode)
         scheme = loadedScheme
         val loadedHist = repository.getNavHistory(schemeCode)
         fullHistory = loadedHist
-        if (loadedScheme != null) {
+        if (loadedScheme != null && loadedScheme.supportsTotalReturnAnalytics) {
             directRegComp = repository.getDirectRegularComparison(loadedScheme, loadedHist)
             val (ranking, peers) = repository.getCategoryPeersAnalytics(loadedScheme, loadedHist)
             peerRanking = ranking
@@ -137,6 +144,13 @@ fun SchemeDetailScreen(
                 }
                 benchmarkCode = defaultBench
             }
+        } else {
+            directRegComp = null
+            peerRanking = null
+            peerHistories = emptyList()
+            benchmarkCode = null
+            benchmarkScheme = null
+            benchmarkHistory = emptyList()
         }
     }
 
@@ -149,8 +163,8 @@ fun SchemeDetailScreen(
     val rangePoints = remember(fullHistory, selectedRange) {
         FinanceMath.filterByRange(fullHistory, selectedRange)
     }
-    val categoryOverlayDetails = remember(rangePoints, peerHistories) {
-        if (peerHistories.isEmpty()) null
+    val categoryOverlayDetails = remember(rangePoints, peerHistories, analyticsEnabled) {
+        if (!analyticsEnabled || peerHistories.isEmpty()) null
         else FinanceMath.calculateCategoryAverageOverlayDetails(rangePoints, peerHistories)
     }
     val categoryOverlay = categoryOverlayDetails?.points
@@ -162,37 +176,41 @@ fun SchemeDetailScreen(
     LaunchedEffect(chartPoints) {
         scrubbedPoint = null
     }
-    val returnsSummary = remember(fullHistory) {
-        FinanceMath.calculateReturnsSummary(fullHistory)
+    val returnsSummary = remember(fullHistory, analyticsEnabled) {
+        if (analyticsEnabled) FinanceMath.calculateReturnsSummary(fullHistory) else ReturnsSummary()
     }
-    val riskMetrics = remember(rangePoints, riskFreeRate) {
-        FinanceMath.calculateRiskMetrics(rangePoints, riskFreeRate)
+    val riskMetrics = remember(rangePoints, riskFreeRate, analyticsEnabled) {
+        if (analyticsEnabled) FinanceMath.calculateRiskMetrics(rangePoints, riskFreeRate) else RiskMetrics()
     }
-    val ddPoints = remember(fullHistory, drawdownRange) {
-        FinanceMath.filterByRange(fullHistory, drawdownRange)
+    val ddPoints = remember(fullHistory, drawdownRange, analyticsEnabled) {
+        if (analyticsEnabled) FinanceMath.filterByRange(fullHistory, drawdownRange) else emptyList()
     }
-    val ddBaselinePeakPoint = remember(fullHistory, ddPoints, ddFromAth) {
-        if (ddFromAth && ddPoints.isNotEmpty()) {
+    val ddBaselinePeakPoint = remember(fullHistory, ddPoints, ddFromAth, analyticsEnabled) {
+        if (analyticsEnabled && ddFromAth && ddPoints.isNotEmpty()) {
             fullHistory
                 .filter { it.date.isBefore(ddPoints.first().date) && it.nav > 0.0 }
                 .maxByOrNull { it.nav }
         } else null
     }
-    val drawdownSeries = remember(ddPoints, ddBaselinePeakPoint) {
-        FinanceMath.calculateDrawdownSeries(ddPoints, baselinePeak = ddBaselinePeakPoint?.nav)
+    val drawdownSeries = remember(ddPoints, ddBaselinePeakPoint, analyticsEnabled) {
+        if (analyticsEnabled) {
+            FinanceMath.calculateDrawdownSeries(ddPoints, baselinePeak = ddBaselinePeakPoint?.nav)
+        } else emptyList()
     }
-    val ddRiskMetrics = remember(ddPoints, ddBaselinePeakPoint, riskFreeRate) {
-        FinanceMath.calculateRiskMetrics(
-            ddPoints,
-            riskFreeRate,
-            baselinePeak = ddBaselinePeakPoint?.nav,
-            baselinePeakDate = ddBaselinePeakPoint?.date
-        )
+    val ddRiskMetrics = remember(ddPoints, ddBaselinePeakPoint, riskFreeRate, analyticsEnabled) {
+        if (analyticsEnabled) {
+            FinanceMath.calculateRiskMetrics(
+                ddPoints,
+                riskFreeRate,
+                baselinePeak = ddBaselinePeakPoint?.nav,
+                baselinePeakDate = ddBaselinePeakPoint?.date
+            )
+        } else RiskMetrics()
     }
-    val captureResult = remember(scheme, fullHistory, benchmarkScheme, benchmarkHistory, captureRange) {
+    val captureResult = remember(scheme, fullHistory, benchmarkScheme, benchmarkHistory, captureRange, analyticsEnabled) {
         val s = scheme
         val b = benchmarkScheme
-        if (s != null && b != null && fullHistory.size >= 3 && benchmarkHistory.size >= 3) {
+        if (analyticsEnabled && s != null && b != null && fullHistory.size >= 3 && benchmarkHistory.size >= 3) {
             FinanceMath.calculateFreefincalCapture(
                 fundCode = s.schemeCode,
                 fundName = s.schemeName,
@@ -205,18 +223,18 @@ fun SchemeDetailScreen(
             )
         } else null
     }
-    val ulcerScoreResult = remember(fullHistory, benchmarkHistory, captureRange) {
-        if (fullHistory.size >= 3 && benchmarkHistory.size >= 3) {
+    val ulcerScoreResult = remember(fullHistory, benchmarkHistory, captureRange, analyticsEnabled) {
+        if (analyticsEnabled && fullHistory.size >= 3 && benchmarkHistory.size >= 3) {
             FinanceMath.calculateFreefincalUlcerScore(fullHistory, benchmarkHistory, periodMonths = captureRange.months)
         } else null
     }
-    val consistencyResult = remember(fullHistory, benchmarkHistory, consistencyWindow) {
-        if (fullHistory.size >= 3 && benchmarkHistory.size >= 3) {
+    val consistencyResult = remember(fullHistory, benchmarkHistory, consistencyWindow, analyticsEnabled) {
+        if (analyticsEnabled && fullHistory.size >= 3 && benchmarkHistory.size >= 3) {
             FinanceMath.calculateFreefincalRollingConsistency(fullHistory, benchmarkHistory, consistencyWindow)
         } else null
     }
-    val calendarYears = remember(fullHistory) {
-        FinanceMath.calculateCalendarAndMonthlyReturns(fullHistory)
+    val calendarYears = remember(fullHistory, analyticsEnabled) {
+        if (analyticsEnabled) FinanceMath.calculateCalendarAndMonthlyReturns(fullHistory) else emptyList()
     }
 
     val rangeReturn = remember(fullHistory, selectedRange) {
@@ -303,6 +321,13 @@ fun SchemeDetailScreen(
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         TagBadge(s.optionType)
+                        if (!s.supportsTotalReturnAnalytics) {
+                            TagBadge(
+                                "NAV price only",
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
                         TagBadge(s.shortCategory)
                     }
                     Spacer(Modifier.height(14.dp))
@@ -341,16 +366,27 @@ fun SchemeDetailScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         rangeReturn?.let { period ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
                                 val absRet = period.absoluteReturnPercent
                                 Text(
-                                    "${selectedRange.label}: ${FinanceMath.formatPercent(absRet)}",
+                                    if (s.supportsTotalReturnAnalytics) {
+                                        "${selectedRange.label}: ${FinanceMath.formatPercent(absRet)}"
+                                    } else {
+                                        "${selectedRange.label} NAV price return: ${FinanceMath.formatPercent(absRet)}"
+                                    },
                                     style = MaterialTheme.typography.labelLarge,
                                     color = if (absRet >= 0) gainColor() else lossColor()
                                 )
                                 period.cagrPercent?.let { cagr ->
                                     Text(
-                                        "CAGR: ${FinanceMath.formatPercent(cagr)}",
+                                        if (s.supportsTotalReturnAnalytics) {
+                                            "CAGR: ${FinanceMath.formatPercent(cagr)}"
+                                        } else {
+                                            "NAV price CAGR: ${FinanceMath.formatPercent(cagr)}"
+                                        },
                                         style = MaterialTheme.typography.labelLarge,
                                         color = if (cagr >= 0) gainColor() else lossColor()
                                     )
@@ -410,6 +446,11 @@ fun SchemeDetailScreen(
                         }
                     }
                 }
+            }
+
+            // Non-Growth plans: AMFI NAV history is price-only (no distributions/bonus units).
+            if (!s.supportsTotalReturnAnalytics) {
+                NavPriceReturnNotice(optionType = s.optionType)
             }
 
             // Quick Actions
@@ -475,6 +516,8 @@ fun SchemeDetailScreen(
             }
 
             // 4. Historical Returns & Risk Ratios Card (with configurable Risk-Free Rate)
+            // Restricted to Growth plans: IDCW/Bonus NAV price returns exclude distributions.
+            if (s.supportsTotalReturnAnalytics) {
             CleanCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Historical Returns", style = MaterialTheme.typography.titleMedium)
@@ -549,9 +592,10 @@ fun SchemeDetailScreen(
                     }
                 }
             }
+            }
 
             // 5. Underwater Drawdown Chart Card (independent range, default MAX)
-            if (fullHistory.size >= 2) {
+            if (s.supportsTotalReturnAnalytics && fullHistory.size >= 2) {
                 CleanCard {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -660,23 +704,27 @@ fun SchemeDetailScreen(
             }
 
             // 6. Freefincal Upside / Downside Capture & Consistency Card
-            FreefincalCaptureCard(
-                benchmarkScheme = benchmarkScheme,
-                captureRange = captureRange,
-                onSelectRange = { captureRange = it },
-                consistencyWindow = consistencyWindow,
-                onSelectConsistencyWindow = { consistencyWindow = it },
-                captureResult = captureResult,
-                ulcerScoreResult = ulcerScoreResult,
-                consistencyResult = consistencyResult,
-                onPickBenchmark = { showBenchmarkPicker = true }
-            )
+            if (s.supportsTotalReturnAnalytics) {
+                FreefincalCaptureCard(
+                    benchmarkScheme = benchmarkScheme,
+                    captureRange = captureRange,
+                    onSelectRange = { captureRange = it },
+                    consistencyWindow = consistencyWindow,
+                    onSelectConsistencyWindow = { consistencyWindow = it },
+                    captureResult = captureResult,
+                    ulcerScoreResult = ulcerScoreResult,
+                    consistencyResult = consistencyResult,
+                    onPickBenchmark = { showBenchmarkPicker = true }
+                )
+            }
 
             // 7. Rolling Returns Card
-            RollingReturnsCard(fullHistory = fullHistory)
+            if (s.supportsTotalReturnAnalytics) {
+                RollingReturnsCard(fullHistory = fullHistory)
+            }
 
             // 8. Calendar Years & Monthly Return Heatmap Card
-            if (calendarYears.isNotEmpty()) {
+            if (s.supportsTotalReturnAnalytics && calendarYears.isNotEmpty()) {
                 CalendarHeatmapCard(years = calendarYears)
             }
 
@@ -704,6 +752,7 @@ fun SchemeDetailScreen(
         SchemePickerDialog(
             title = "Select Benchmark Fund",
             repository = repository,
+            growthOnly = true,
             onDismiss = { showBenchmarkPicker = false },
             onSelect = { chosen ->
                 benchmarkCode = chosen.schemeCode

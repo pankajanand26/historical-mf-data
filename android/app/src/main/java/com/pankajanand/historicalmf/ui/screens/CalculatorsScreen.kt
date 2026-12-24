@@ -50,6 +50,7 @@ import com.pankajanand.historicalmf.domain.SipDataIssue
 import com.pankajanand.historicalmf.domain.SipSimulationOutcome
 import com.pankajanand.historicalmf.ui.components.CleanCard
 import com.pankajanand.historicalmf.ui.components.InvestedVsValueChart
+import com.pankajanand.historicalmf.ui.components.NavPriceReturnNotice
 import com.pankajanand.historicalmf.ui.components.SchemePickerDialog
 import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
@@ -101,6 +102,9 @@ fun CalculatorsScreen(
     }
 
     val amount = amountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    // Historical backtests (SIP XIRR / lumpsum CAGR) need Growth NAVs, which approximate
+    // total return. IDCW/Bonus NAV price histories exclude distributions/bonus units.
+    val backtestAllowed = selectedScheme?.supportsTotalReturnAnalytics == true
     val endDate = remember(schemeHistory) { schemeHistory.lastOrNull()?.date ?: LocalDate.now() }
     val startDate = remember(schemeHistory, backtestYears, endDate) {
         val candidate = endDate.minusYears(backtestYears.toLong())
@@ -108,18 +112,18 @@ fun CalculatorsScreen(
         if (first != null && candidate.isBefore(first)) first else candidate
     }
 
-    val sipOutcome = remember(isBacktestMode, isSip, selectedScheme, schemeHistory, amount, startDate, endDate, stepUpPercent) {
+    val sipOutcome = remember(isBacktestMode, isSip, selectedScheme, schemeHistory, amount, startDate, endDate, stepUpPercent, backtestAllowed) {
         val s = selectedScheme
-        if (!isBacktestMode || !isSip || s == null || schemeHistory.size < 2 || amount <= 0.0) {
+        if (!isBacktestMode || !isSip || !backtestAllowed || s == null || schemeHistory.size < 2 || amount <= 0.0) {
             null
         } else {
             FinanceMath.simulateSipOutcome(s.schemeCode, s.schemeName, schemeHistory, amount, startDate, endDate, stepUpPercent)
         }
     }
 
-    val backtestResult = remember(isBacktestMode, isSip, selectedScheme, schemeHistory, amount, startDate, endDate, stepUpPercent, sipOutcome) {
+    val backtestResult = remember(isBacktestMode, isSip, selectedScheme, schemeHistory, amount, startDate, endDate, stepUpPercent, sipOutcome, backtestAllowed) {
         val s = selectedScheme ?: return@remember null
-        if (!isBacktestMode || schemeHistory.size < 2 || amount <= 0.0) return@remember null
+        if (!isBacktestMode || !backtestAllowed || schemeHistory.size < 2 || amount <= 0.0) return@remember null
         if (isSip) {
             (sipOutcome as? SipSimulationOutcome.Completed)?.result
         } else {
@@ -222,6 +226,14 @@ fun CalculatorsScreen(
                                 }
                                 Icon(Icons.Default.ArrowDropDown, contentDescription = null)
                             }
+                        }
+                        selectedScheme?.takeIf { !it.supportsTotalReturnAnalytics }?.let { scheme ->
+                            NavPriceReturnNotice(optionType = scheme.optionType)
+                            Text(
+                                "Choose a Growth plan above to run historical SIP/lumpsum backtests. Future projections do not use NAV history.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
@@ -360,7 +372,7 @@ fun CalculatorsScreen(
                         InvestedVsValueChart(series = res.series)
                     }
                 }
-            } else if (isBacktestMode) {
+            } else if (isBacktestMode && backtestAllowed) {
                 val sipIssue = (sipOutcome as? SipSimulationOutcome.InsufficientData)?.reason
                 val message = when {
                     isSip && sipIssue == SipDataIssue.SPARSE_HISTORY ->
@@ -386,6 +398,7 @@ fun CalculatorsScreen(
         SchemePickerDialog(
             title = "Select Mutual Fund",
             repository = repository,
+            growthOnly = true,
             onDismiss = { showPicker = false },
             onSelect = { selectedScheme = it }
         )

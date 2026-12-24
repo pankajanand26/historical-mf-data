@@ -105,6 +105,47 @@ fun ChangePill(percent: Double?, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Prominent disclosure for non-Growth plans: AMFI history gives NAV price changes only,
+ * excluding IDCW distributions and Bonus unit issues, so total-return analytics are not
+ * available. Shown wherever a restricted IDCW/Bonus/Other plan can be selected.
+ */
+@Composable
+fun NavPriceReturnNotice(
+    optionType: String,
+    modifier: Modifier = Modifier
+) {
+    val label = optionType.ifBlank { "IDCW/Bonus" }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.18f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                "NAV price return only",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Text(
+                "$label plans can drop in NAV when distributions or bonus units are paid. AMFI NAV history has no payout/bonus data, so NAV changes understate total return and are not comparable with Growth plans.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Text(
+                "Return analytics (peer rankings, comparisons, risk/capture metrics, rolling returns, heatmaps and historical backtests) are restricted to Growth plans.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+            )
+        }
+    }
+}
+
 @Composable
 fun TagBadge(
     text: String,
@@ -277,12 +318,15 @@ fun RangeSelectorRow(
 
 /**
  * Live SQL-backed searchable picker that searches across ALL 9,240+ schemes in SQLite.
+ * Set [growthOnly] for analytics contexts (compare, benchmark, historical backtest) where
+ * IDCW/Bonus NAV price histories are not comparable with Growth total-return analytics.
  */
 @Composable
 fun SchemePickerDialog(
     title: String,
     repository: MfRepository,
     showHistoryFilter: Boolean = false,
+    growthOnly: Boolean = false,
     onDismiss: () -> Unit,
     onSelect: (Scheme) -> Unit
 ) {
@@ -296,9 +340,12 @@ fun SchemePickerDialog(
         navCounts = repository.getNavCountsByScheme()
     }
 
-    LaunchedEffect(query, withHistoryOnly, navCounts) {
+    LaunchedEffect(query, withHistoryOnly, navCounts, growthOnly) {
         if (query.isNotEmpty()) delay(150)
-        val filter = SchemeFilter(query = query)
+        val filter = SchemeFilter(
+            query = query,
+            optionType = if (growthOnly) "Growth" else "All"
+        )
         if (withHistoryOnly && navCounts.isNotEmpty()) {
             val all = repository.searchSchemes(filter, limit = 10_000, offset = 0)
             val filtered = all.filter { (navCounts[it.schemeCode] ?: 0) >= 12 }
@@ -329,10 +376,17 @@ fun SchemePickerDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            "$totalCount matching plans",
+                            "$totalCount matching ${if (growthOnly) "Growth " else ""}plans",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (growthOnly) {
+                            Text(
+                                "Growth plans only — IDCW/Bonus NAV price histories are not used for analytics.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "Close")
@@ -413,7 +467,7 @@ fun SchemePickerDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    "#${scheme.schemeCode} · ${scheme.plan} · ${scheme.shortCategory}",
+                                    "#${scheme.schemeCode} · ${scheme.plan} · ${scheme.optionType} · ${scheme.shortCategory}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,

@@ -142,7 +142,7 @@ fun WatchlistCompareScreen(
 
     LaunchedEffect(dataVersion) {
         watchlist = repository.getWatchlistSchemes()
-        val comp = repository.getCompareSchemes()
+        val comp = repository.getCompareSchemes().filter { it.supportsTotalReturnAnalytics }
         compareList = comp
         val map = LinkedHashMap<Int, List<NavPoint>>(comp.size)
         for (s in comp) {
@@ -412,8 +412,16 @@ fun WatchlistCompareScreen(
                     }
                 }
 
-                // Quick-add chips from Watchlist (funds not already in compare)
-                val addableFromWatchlist = watchlist.filter { w -> compareList.none { it.schemeCode == w.schemeCode } }
+                Text(
+                    "Compare analytics are restricted to Growth plans: IDCW/Bonus NAV changes exclude distributions and bonus units, so they are not total returns.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                // Quick-add chips from Watchlist (Growth funds not already in compare)
+                val addableFromWatchlist = watchlist.filter { w ->
+                    w.supportsTotalReturnAnalytics && compareList.none { it.schemeCode == w.schemeCode }
+                }
                 if (compareList.size < 4 && addableFromWatchlist.isNotEmpty()) {
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -717,9 +725,10 @@ fun WatchlistCompareScreen(
 
     if (showAddComparePicker) {
         SchemePickerDialog(
-            title = "Add Fund to Compare",
+            title = "Add Growth Fund to Compare",
             repository = repository,
             showHistoryFilter = true,
+            growthOnly = true,
             onDismiss = { showAddComparePicker = false },
             onSelect = { scheme ->
                 scope.launch {
@@ -735,6 +744,7 @@ fun WatchlistCompareScreen(
             title = "Select Benchmark Fund",
             repository = repository,
             showHistoryFilter = true,
+            growthOnly = true,
             onDismiss = { showBenchmarkPicker = false },
             onSelect = { chosen ->
                 manualBenchmarkSelected = true

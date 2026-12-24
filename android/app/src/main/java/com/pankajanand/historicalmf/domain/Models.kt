@@ -2,6 +2,40 @@ package com.pankajanand.historicalmf.domain
 
 import java.time.LocalDate
 
+/**
+ * Basis of a plan's NAV history for return calculations.
+ *
+ * Growth-plan NAVs retain income, so NAV changes approximate total return (ignoring
+ * exit loads and taxes). IDCW and Bonus NAVs fall when distributions or bonus units
+ * are paid, and AMFI NAV history contains no payout/bonus data; their NAV changes are
+ * therefore NAV *price* returns only and must not be treated as total returns.
+ */
+enum class ReturnBasis(val label: String) {
+    TOTAL_RETURN("Total return"),
+    NAV_PRICE_RETURN("NAV price return");
+
+    val supportsTotalReturnAnalytics: Boolean
+        get() = this == TOTAL_RETURN
+
+    companion object {
+        /**
+         * Only Growth options are eligible for total-return analytics. Classification is
+         * conservative: IDCW/dividend and Bonus matches always win over any "growth" token,
+         * so raw/legacy option strings are never mistakenly treated as total return, while
+         * variants such as "Growth Option" are still recognised.
+         */
+        fun forOptionType(optionType: String): ReturnBasis {
+            val normalized = optionType.trim().lowercase()
+            return when {
+                normalized.contains("idcw") || normalized.contains("dividend") || normalized.contains("bonus") ->
+                    NAV_PRICE_RETURN
+                normalized.contains("growth") -> TOTAL_RETURN
+                else -> NAV_PRICE_RETURN
+            }
+        }
+    }
+}
+
 data class Scheme(
     val schemeCode: Int,
     val schemeName: String,
@@ -43,6 +77,17 @@ data class Scheme(
 
     val shortAmc: String
         get() = amc.replace("Mutual Fund", "").trim().ifBlank { "Other AMC" }
+
+    val returnBasis: ReturnBasis
+        get() = ReturnBasis.forOptionType(optionType)
+
+    /**
+     * True only for Growth options, where NAV changes approximate total return and
+     * return/risk analytics are meaningful. IDCW/Bonus/Other plans return NAV price
+     * changes that exclude distributions or bonus units.
+     */
+    val supportsTotalReturnAnalytics: Boolean
+        get() = returnBasis.supportsTotalReturnAnalytics
 }
 
 data class NavPoint(
