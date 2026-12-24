@@ -268,13 +268,18 @@ fun CalculatorsScreen(
                                 listOf(1, 3, 5, 7, 10).forEach { y ->
                                     FilterChip(
                                         selected = backtestYears == y,
+                                        enabled = backtestAllowed,
                                         onClick = { backtestYears = y },
                                         label = { Text("${y}Y") }
                                     )
                                 }
                             }
                             Text(
-                                "Window: $startDate → $endDate (${schemeHistory.size} NAV points locally)",
+                                if (backtestAllowed) {
+                                    "Window: $startDate → $endDate (${schemeHistory.size} NAV points locally)"
+                                } else {
+                                    "Historical backtest unavailable for non-Growth plans — choose a Growth plan."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

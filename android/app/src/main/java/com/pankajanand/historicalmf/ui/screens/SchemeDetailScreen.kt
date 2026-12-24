@@ -156,8 +156,11 @@ fun SchemeDetailScreen(
 
     LaunchedEffect(benchmarkCode, dataVersion) {
         val code = benchmarkCode ?: return@LaunchedEffect
-        benchmarkScheme = repository.getSchemeByCode(code)
-        benchmarkHistory = repository.getNavHistory(code)
+        // Defence-in-depth: capture analytics require a Growth benchmark (pickers are
+        // already growthOnly, but never compute capture against an IDCW/Bonus NAV).
+        val loaded = repository.getSchemeByCode(code)?.takeIf { it.supportsTotalReturnAnalytics }
+        benchmarkScheme = loaded
+        benchmarkHistory = if (loaded != null) repository.getNavHistory(code) else emptyList()
     }
 
     val rangePoints = remember(fullHistory, selectedRange) {
@@ -354,9 +357,15 @@ fun SchemeDetailScreen(
                             )
                         }
                         if (scrubbedPoint == null) {
-                            ChangePill(s.dayChangePercent)
+                            ChangePill(
+                                s.dayChangePercent,
+                                prefix = if (s.supportsTotalReturnAnalytics) null else "NAV"
+                            )
                         } else if (chartPoints.isNotEmpty()) {
-                            ChangePill(FinanceMath.calculateAbsoluteReturn(chartPoints.first().nav, scrubbedPoint!!.nav))
+                            ChangePill(
+                                FinanceMath.calculateAbsoluteReturn(chartPoints.first().nav, scrubbedPoint!!.nav),
+                                prefix = if (s.supportsTotalReturnAnalytics) null else "NAV"
+                            )
                         }
                     }
 
@@ -510,8 +519,12 @@ fun SchemeDetailScreen(
                 }
             }
 
-            // 3. Direct vs Regular Cost Impact Card
-            directRegComp?.let { comp ->
+            // 3. Direct vs Regular Cost Impact Card (hidden when no metric is computable)
+            directRegComp?.takeIf { comp ->
+                comp.oneYearGapPct != null || comp.threeYearCagrGapPct != null ||
+                    comp.fiveYearCagrGapPct != null || comp.fiveYearLumpsumExtraInr != null ||
+                    comp.fiveYearSipExtraInr != null
+            }?.let { comp ->
                 DirectRegularCard(comp = comp, onOpenSibling = onOpenScheme)
             }
 

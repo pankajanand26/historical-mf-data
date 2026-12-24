@@ -29,7 +29,10 @@ class ReturnBasisTest {
     fun onlyGrowthOptionIsTreatedAsTotalReturnBasis() {
         assertEquals(ReturnBasis.TOTAL_RETURN, ReturnBasis.forOptionType("Growth"))
         assertEquals(ReturnBasis.TOTAL_RETURN, ReturnBasis.forOptionType(" growth "))
-        assertEquals(ReturnBasis.TOTAL_RETURN, ReturnBasis.forOptionType("Growth Option"))
+        assertEquals(ReturnBasis.TOTAL_RETURN, ReturnBasis.forOptionType("GROWTH"))
+        // Stored option_type values are canonicalised at ingest, so only the exact
+        // canonical "Growth" value qualifies; raw variants do not (by design, matching SQL).
+        assertEquals(ReturnBasis.NAV_PRICE_RETURN, ReturnBasis.forOptionType("Growth Option"))
 
         assertEquals(ReturnBasis.NAV_PRICE_RETURN, ReturnBasis.forOptionType("IDCW"))
         assertEquals(ReturnBasis.NAV_PRICE_RETURN, ReturnBasis.forOptionType("IDCW Payout"))
@@ -85,6 +88,22 @@ class ReturnBasisTest {
             )
             assertAllComparisonMetricsNull(regularViewed)
         }
+    }
+
+    @Test
+    fun directRegularComparisonRefusesBothNonGrowthPlans() {
+        val start = LocalDate.of(2019, 1, 1)
+        val history = (0..72).map { month ->
+            NavPoint(start.plusMonths(month.toLong()), 100.0 + month)
+        }
+        val both = FinanceMath.calculateDirectRegularComparison(
+            directScheme = scheme("IDCW", code = 2, plan = "Direct"),
+            directHistory = history,
+            regularScheme = scheme("Bonus", code = 1, plan = "Regular"),
+            regularHistory = history,
+            isViewingDirect = true
+        )
+        assertAllComparisonMetricsNull(both)
     }
 
     private fun assertAllComparisonMetricsNull(

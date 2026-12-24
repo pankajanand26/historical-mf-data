@@ -300,6 +300,11 @@ class MfDatabaseHelper(private val context: Context) :
             whereClauses.add("s.option_type = ?")
             args.add(filter.optionType)
         }
+        if (filter.sort == SortOption.DAY_CHANGE_DESC || filter.sort == SortOption.DAY_CHANGE_ASC) {
+            // 1D ranks are Growth-only (labelled "· Growth"): an IDCW NAV drop on a
+            // payout date (or Bonus drop on a bonus issue) is not an investor loss.
+            whereClauses.add("LOWER(s.option_type) = 'growth'")
+        }
         if (filter.sebiGroup != null || filter.category != "All") {
             val allRaw = getDistinctCategories()
             val matched = com.pankajanand.historicalmf.domain.SebiCategories.matchingRawCategories(
@@ -403,9 +408,9 @@ class MfDatabaseHelper(private val context: Context) :
             totalSchemes = queryInt("SELECT COUNT(*) FROM scheme_data"),
             totalAmcs = queryInt("SELECT COUNT(DISTINCT amc) FROM scheme_data WHERE amc != ''"),
             totalCategories = queryInt("SELECT COUNT(DISTINCT category) FROM scheme_data WHERE category != ''"),
-            gainersCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav > prev_nav"),
-            losersCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav < prev_nav"),
-            flatCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav = prev_nav"),
+            gainersCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav > prev_nav AND LOWER(option_type) = 'growth'"),
+            losersCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav < prev_nav AND LOWER(option_type) = 'growth'"),
+            flatCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav = prev_nav AND LOWER(option_type) = 'growth'"),
             latestDate = latestDate
         )
     }
@@ -541,32 +546,53 @@ class MfDatabaseHelper(private val context: Context) :
 
     fun toggleCompare(schemeCode: Int): Pair<Boolean, String?> {
         val db = writableDatabase
-        val exists = db.rawQuery("SELECT 1 FROM compare_list WHERE scheme_code = ?", arrayOf(schemeCode.toString())).use { it.moveToFirst() }
-        if (exists) {
-            db.delete("compare_list", "scheme_code = ?", arrayOf(schemeCode.toString()))
-            return false to null
+        db.beginTransaction()
+        try {
+            val exists = db.rawQuery("SELECT 1 FROM compare_list WHERE scheme_code = ?", arrayOf(schemeCode.toString())).use { it.moveToFirst() }
+            if (exists) {
+                db.delete("compare_list", "scheme_code = ?", arrayOf(schemeCode.toString()))
+                db.setTransactionSuccessful()
+                return false to null
+            }
+            val count = db.rawQuery(
+                """
+                SELECT COUNT(*) FROM compare_list c
+                INNER JOIN scheme_data s ON s.scheme_code = c.scheme_code
+                WHERE LOWER(s.option_type) = 'growth'
+                """.trimIndent(),
+                null
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            if (count >= 4) {
+                return false to "You can compare up to 4 funds at once."
+            }
+            val cv = ContentValues().apply {
+                put("scheme_code", schemeCode)
+                put("added_at", System.currentTimeMillis())
+            }
+            db.insertWithOnConflict("compare_list", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+            return true to null
+        } finally {
+            db.endTransaction()
         }
-        val count = db.rawQuery(
-            """
-            SELECT COUNT(*) FROM compare_list c
-            INNER JOIN scheme_data s ON s.scheme_code = c.scheme_code
-            WHERE LOWER(s.option_type) = 'growth'
-            """.trimIndent(),
-            null
-        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
-        if (count >= 4) {
-            return false to "You can compare up to 4 funds at once."
-        }
-        val cv = ContentValues().apply {
-            put("scheme_code", schemeCode)
-            put("added_at", System.currentTimeMillis())
-        }
-        db.insertWithOnConflict("compare_list", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-        return true to null
     }
 
     fun clearCompareList() {
         writableDatabase.delete("compare_list", null, null)
+    }
+
+    /**
+     * One-time cleanup of legacy compare entries that are no longer displayable
+     * (non-Growth plans, or orphans with no scheme row). Compare queries are
+     * Growth-only, so such rows would otherwise stay stranded in the table forever.
+     */
+    fun pruneNonGrowthCompareEntries() {
+        writableDatabase.execSQL(
+            """
+            DELETE FROM compare_list
+            WHERE scheme_code NOT IN (SELECT scheme_code FROM scheme_data WHERE LOWER(option_type) = 'growth')
+            """.trimIndent()
+        )
     }
 
     // Portfolio transactions
@@ -920,6 +946,7 @@ class MfDatabaseHelper(private val context: Context) :
         const val META_DATA_SOURCE = "data_source"
         const val META_SEED_LOADED = "seed_loaded"
         const val META_FULL_CATALOG_LOADED = "full_catalog_2006_v3"
+        const val META_OPTION_TYPES_FIXED = "option_types_fixed_v2"
         const val META_THEME_MODE = "theme_mode"
         const val META_RISK_FREE_RATE = "risk_free_rate_pct"
     }

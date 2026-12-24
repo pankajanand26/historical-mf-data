@@ -190,13 +190,22 @@ object AmfiCsvParser {
     }
 
     fun classifyOption(rawOption: String, schemeName: String): String {
-        val combined = "$rawOption $schemeName".lowercase(Locale.ENGLISH)
-        return when {
-            combined.contains("idcw") || combined.contains("dividend") -> "IDCW"
-            combined.contains("growth") -> "Growth"
-            combined.contains("bonus") -> "Bonus"
-            else -> "Other"
+        fun classifyToken(value: String): String? {
+            val normalized = value.lowercase(Locale.ENGLISH)
+            return when {
+                normalized.contains("idcw") || normalized.contains("dividend") ||
+                    normalized.contains("income distribution") -> "IDCW"
+                // Bonus before Growth: a Bonus plan of a fund whose name contains
+                // "Growth" must never be stored as a Growth (total-return) plan.
+                normalized.contains("bonus") -> "Bonus"
+                normalized.contains("growth") -> "Growth"
+                else -> null
+            }
         }
+        // The explicit AMFI option field wins over fund-name tokens (e.g. a Growth plan
+        // of a "Dividend Yield" fund, or a Bonus plan of a "Growth" fund). The scheme
+        // name is only a fallback for legacy rows with a blank/uninformative option.
+        return classifyToken(rawOption) ?: classifyToken(schemeName) ?: "Other"
     }
 
     fun parseDateIso(raw: String): String? {

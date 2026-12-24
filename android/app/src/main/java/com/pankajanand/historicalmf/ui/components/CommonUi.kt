@@ -85,7 +85,7 @@ fun CleanCard(
 }
 
 @Composable
-fun ChangePill(percent: Double?, modifier: Modifier = Modifier) {
+fun ChangePill(percent: Double?, modifier: Modifier = Modifier, prefix: String? = null) {
     if (percent == null) return
     val positive = percent >= 0.0
     val fg = if (positive) gainColor() else lossColor()
@@ -97,7 +97,7 @@ fun ChangePill(percent: Double?, modifier: Modifier = Modifier) {
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text(
-            text = FinanceMath.formatPercent(percent),
+            text = (prefix?.let { "$it " } ?: "") + FinanceMath.formatPercent(percent),
             style = MaterialTheme.typography.labelMedium,
             color = fg,
             fontWeight = FontWeight.SemiBold
@@ -236,7 +236,10 @@ fun SchemeDenseRow(
                 )
                 Spacer(Modifier.height(2.dp))
                 if (scheme.dayChangePercent != null) {
-                    ChangePill(scheme.dayChangePercent)
+                    ChangePill(
+                        scheme.dayChangePercent,
+                        prefix = if (scheme.supportsTotalReturnAnalytics) null else "NAV"
+                    )
                 } else {
                     Text(
                         scheme.latestDate ?: "—",

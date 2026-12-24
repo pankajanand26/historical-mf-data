@@ -70,7 +70,7 @@ jobs:
       - name: Attach APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: android-v1.6.6
+          TAG: android-v1.6.7
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -79,6 +79,6 @@ jobs:
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.6.6" \
-              --notes "Fixes IDCW/Bonus return basis (#16): only Growth-plan NAVs approximate total return; IDCW/Bonus/Other NAV changes exclude distributions and bonus units because AMFI NAV history has no payout data. Category peer rankings/average overlay, Direct vs Regular comparisons, historical returns/risk/drawdown/capture/consistency/rolling/heatmap analytics, compare list metrics, and historical SIP/lumpsum backtests are restricted to Growth plans. Non-Growth plans remain searchable and watchlistable, show their NAV chart with a prominent 'NAV price return only' notice, and are explicitly labelled NAV price return / NAV price CAGR; compare, benchmark and backtest pickers filter to Growth plans (with an explanatory message if a non-Growth plan is added via an old watchlist/compare entry). Adds ReturnBasis unit tests for Growth/IDCW/Bonus/Other classification and refusal of Direct/Regular comparisons for non-Growth plans, documents the return-basis limitation in the Android README, and bumps to v1.6.6. Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
+              --title "MF Explorer Android v1.6.7" \
+              --notes "Fixes IDCW/Bonus return basis (#16): only Growth-plan NAVs approximate total return; IDCW/Bonus/Other NAV changes exclude distributions and bonus units because AMFI NAV history has no payout data. Category peer rankings/average overlay, Direct vs Regular comparisons, historical returns/risk/drawdown/capture/consistency/rolling/heatmap analytics, compare list metrics, and historical SIP/lumpsum backtests are restricted to Growth plans. Non-Growth plans remain searchable and watchlistable, show their NAV chart with a prominent 'NAV price return only' notice, and are explicitly labelled NAV price return / NAV price CAGR; compare, benchmark and backtest pickers filter to Growth plans (with an explanatory message if a non-Growth plan is added via an old watchlist/compare entry). Adds ReturnBasis unit tests for Growth/IDCW/Bonus/Other classification and refusal of Direct/Regular comparisons for non-Growth plans, documents the return-basis limitation in the Android README, and bumps to v1.6.7. Review fixes (subagent audit): Explore 1D Top Gainers/Losers sorts and Home advancing/declining breadth counts are now Growth-only (IDCW payout-day NAV drops are not losses) and labelled as such, non-Growth day-change pills are prefixed 'NAV', the AMFI option classifier now prefers the explicit Option field over fund-name tokens with a one-time catalog repair on upgrade (fixing 2 Bonus plans stored as Growth and 26 'Dividend Yield' Growth plans stored as IDCW), legacy non-Growth compare entries are pruned on startup, compare toggling is transactional, portfolio holding cards and XIRR summaries disclose the NAV-price basis for IDCW/Bonus holdings, calculators disable inert lookback controls for blocked backtests, and benchmark loaders defensively require Growth. Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
           fi

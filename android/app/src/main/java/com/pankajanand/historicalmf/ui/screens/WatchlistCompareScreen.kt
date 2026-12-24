@@ -162,8 +162,11 @@ fun WatchlistCompareScreen(
     }
 
     LaunchedEffect(benchmarkCode, dataVersion) {
-        benchmarkScheme = repository.getSchemeByCode(benchmarkCode)
-        benchmarkHistory = repository.getNavHistory(benchmarkCode)
+        // Defence-in-depth: capture analytics require a Growth benchmark (pickers are
+        // already growthOnly, but never compute capture against an IDCW/Bonus NAV).
+        val loaded = repository.getSchemeByCode(benchmarkCode)?.takeIf { it.supportsTotalReturnAnalytics }
+        benchmarkScheme = loaded
+        benchmarkHistory = if (loaded != null) repository.getNavHistory(benchmarkCode) else emptyList()
     }
 
     val compareAnalytics = remember(compareList, rawHistories, compareRange, riskFreeRate) {
@@ -774,7 +777,7 @@ private fun FreefincalCaptureCompareCard(
     onUseFirstFund: (() -> Unit)?
 ) {
     val results = remember(compareAnalytics, benchmarkScheme, benchmarkHistory, captureRange) {
-        val b = benchmarkScheme ?: return@remember emptyList<CompareCaptureRowData>()
+        val b = benchmarkScheme?.takeIf { it.supportsTotalReturnAnalytics } ?: return@remember emptyList<CompareCaptureRowData>()
         compareAnalytics.map { item ->
             val cap = if (item.history.size >= 3 && benchmarkHistory.size >= 3) {
                 FinanceMath.calculateFreefincalCapture(

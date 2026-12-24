@@ -322,6 +322,14 @@ private fun PortfolioHeroCard(summary: PortfolioSummary) {
                     HeroStat("Realized", FinanceMath.formatInr(summary.realizedPnl))
                 }
             }
+            if (summary.holdings.any { !it.supportsTotalReturnAnalytics }) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "Includes IDCW/Bonus holdings: P&L and XIRR are NAV-price based and exclude distributions/bonus units.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -355,6 +363,13 @@ private fun HoldingCard(holding: HoldingSummary, onClick: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!holding.supportsTotalReturnAnalytics) {
+                        Text(
+                            "NAV price only — P&L/XIRR exclude distributions & bonus units",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {

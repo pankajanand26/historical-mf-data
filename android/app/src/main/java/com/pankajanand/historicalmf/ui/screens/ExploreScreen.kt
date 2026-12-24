@@ -216,7 +216,14 @@ fun ExploreScreen(
                         listOf("Growth", "IDCW").forEach { opt ->
                             FilterChip(
                                 selected = filter.optionType == opt,
-                                onClick = { filter = filter.copy(optionType = if (filter.optionType == opt) "All" else opt) },
+                                onClick = {
+                                    val newOpt = if (filter.optionType == opt) "All" else opt
+                                    val daySortActive = filter.sort == SortOption.DAY_CHANGE_DESC || filter.sort == SortOption.DAY_CHANGE_ASC
+                                    filter = filter.copy(
+                                        optionType = newOpt,
+                                        sort = if ((newOpt == "IDCW" || newOpt == "Bonus") && daySortActive) SortOption.NAME_ASC else filter.sort
+                                    )
+                                },
                                 label = { Text(opt) }
                             )
                         }
@@ -390,18 +397,36 @@ fun ExploreScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { filter = filter.copy(sort = option) }
+                                .clickable {
+                                    val daySort = option == SortOption.DAY_CHANGE_DESC || option == SortOption.DAY_CHANGE_ASC
+                                    filter = filter.copy(
+                                        sort = option,
+                                        optionType = if (daySort && (filter.optionType == "IDCW" || filter.optionType == "Bonus")) "Growth" else filter.optionType
+                                    )
+                                }
                                 .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = filter.sort == option,
-                                onClick = { filter = filter.copy(sort = option) }
+                                onClick = {
+                                    val daySort = option == SortOption.DAY_CHANGE_DESC || option == SortOption.DAY_CHANGE_ASC
+                                    filter = filter.copy(
+                                        sort = option,
+                                        optionType = if (daySort && (filter.optionType == "IDCW" || filter.optionType == "Bonus")) "Growth" else filter.optionType
+                                    )
+                                }
                             )
                             Text(option.label, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }
+
+                Text(
+                    "1D gainers/losers rank Growth plans only — an IDCW NAV drop on a payout date is not an investor loss. Choosing a 1D sort while IDCW/Bonus is selected switches the option filter to Growth.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -421,7 +446,13 @@ fun ExploreScreen(
                     listOf("All", "Growth", "IDCW", "Bonus").forEach { opt ->
                         FilterChip(
                             selected = filter.optionType == opt,
-                            onClick = { filter = filter.copy(optionType = opt) },
+                            onClick = {
+                                val daySortActive = filter.sort == SortOption.DAY_CHANGE_DESC || filter.sort == SortOption.DAY_CHANGE_ASC
+                                filter = filter.copy(
+                                    optionType = opt,
+                                    sort = if ((opt == "IDCW" || opt == "Bonus") && daySortActive) SortOption.NAME_ASC else filter.sort
+                                )
+                            },
                             label = { Text(opt) }
                         )
                     }

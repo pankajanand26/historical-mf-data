@@ -19,20 +19,16 @@ enum class ReturnBasis(val label: String) {
 
     companion object {
         /**
-         * Only Growth options are eligible for total-return analytics. Classification is
-         * conservative: IDCW/dividend and Bonus matches always win over any "growth" token,
-         * so raw/legacy option strings are never mistakenly treated as total return, while
-         * variants such as "Growth Option" are still recognised.
+         * Only the canonical Growth option is eligible for total-return analytics. All
+         * ingestion paths canonicalise `optionType` via
+         * [com.pankajanand.historicalmf.data.AmfiCsvParser.classifyOption] to
+         * `{Growth, IDCW, Bonus, Other}`, so this strict (trimmed, case-insensitive)
+         * equality matches the SQL/fuzzy `option_type = 'Growth'` predicates exactly.
+         * Raw strings such as "Growth Option" are classified at ingest time and never
+         * reach this check stored in the database.
          */
-        fun forOptionType(optionType: String): ReturnBasis {
-            val normalized = optionType.trim().lowercase()
-            return when {
-                normalized.contains("idcw") || normalized.contains("dividend") || normalized.contains("bonus") ->
-                    NAV_PRICE_RETURN
-                normalized.contains("growth") -> TOTAL_RETURN
-                else -> NAV_PRICE_RETURN
-            }
-        }
+        fun forOptionType(optionType: String): ReturnBasis =
+            if (optionType.trim().equals("Growth", ignoreCase = true)) TOTAL_RETURN else NAV_PRICE_RETURN
     }
 }
 
@@ -109,8 +105,8 @@ enum class TimeRange(val label: String, val months: Long?) {
 enum class SortOption(val label: String) {
     NAME_ASC("Name (A–Z)"),
     NAV_DESC("Highest NAV"),
-    DAY_CHANGE_DESC("Top Gainers (1D)"),
-    DAY_CHANGE_ASC("Top Losers (1D)"),
+    DAY_CHANGE_DESC("Top Gainers (1D · Growth)"),
+    DAY_CHANGE_ASC("Top Losers (1D · Growth)"),
     CODE_ASC("Scheme Code")
 }
 
@@ -363,8 +359,14 @@ data class HoldingSummary(
     val unrealizedPnlPercent: Double,
     val realizedPnl: Double,
     val dayChangeValue: Double,
-    val xirrPercent: Double?
-)
+    val xirrPercent: Double?,
+    /** Canonical option of the held scheme ("" for legacy/test constructions). */
+    val optionType: String = ""
+) {
+    /** False for IDCW/Bonus holdings: XIRR/P&L exclude distributions and bonus units. */
+    val supportsTotalReturnAnalytics: Boolean
+        get() = ReturnBasis.forOptionType(optionType).supportsTotalReturnAnalytics
+}
 
 data class AllocationSlice(
     val label: String,

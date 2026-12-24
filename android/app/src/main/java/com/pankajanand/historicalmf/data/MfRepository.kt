@@ -18,6 +18,7 @@ import com.pankajanand.historicalmf.domain.PortfolioSummary
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
 import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.SchemeFilter
+import com.pankajanand.historicalmf.domain.SortOption
 import com.pankajanand.historicalmf.domain.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -85,11 +86,24 @@ class MfRepository(private val context: Context) {
         loadThemePreference()
         val needsSeed = !dbHelper.isSeeded()
         val needsFullCatalog = dbHelper.getMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED) != "true"
-        if (needsSeed || needsFullCatalog) {
-            loadAssetCsv("seed_nav.csv")
-            dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
-            loadAssetCsv("catalog_latest.csv")
-            dbHelper.setMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED, "true")
+        val needsOptionFix = dbHelper.getMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED) != "true"
+        // Legacy non-Growth compare entries are hidden by Growth-only compare queries;
+        // prune them (and orphans) so they cannot strand invisibly in the table.
+        dbHelper.pruneNonGrowthCompareEntries()
+        if (needsSeed || needsFullCatalog || needsOptionFix) {
+            if (needsSeed || needsFullCatalog) {
+                loadAssetCsv("seed_nav.csv")
+                dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
+                loadAssetCsv("catalog_latest.csv")
+                dbHelper.setMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED, "true")
+            } else {
+                // One-time repair of option_type values stored by the pre-fix classifier
+                // (e.g. Bonus plans of "Growth"-named funds stored as Growth, and Growth
+                // plans of "Dividend Yield" funds stored as IDCW). Upserting the bundled
+                // catalog overwrites option_type without clearing synced NAV history.
+                loadAssetCsv("catalog_latest.csv")
+            }
+            dbHelper.setMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED, "true")
             dbHelper.refreshLatestNavForAllSchemes()
             dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Catalog (9,240+ funds, 2006–2026 seed) — Sync GitHub Release for all history")
             dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
@@ -133,6 +147,10 @@ class MfRepository(private val context: Context) {
         val prefiltered = catalog.filter { s ->
             (filter.plan == "All" || s.plan == filter.plan) &&
                 (filter.optionType == "All" || s.optionType == filter.optionType) &&
+                // 1D gainers/losers are Growth-only, mirroring the SQL path, so IDCW
+                // payout-day NAV drops never rank as losses.
+                (filter.sort != SortOption.DAY_CHANGE_DESC && filter.sort != SortOption.DAY_CHANGE_ASC ||
+                    s.optionType.equals("Growth", ignoreCase = true)) &&
                 (filter.sebiGroup == null || s.sebiGroup == filter.sebiGroup) &&
                 (filter.category == "All" || s.shortCategory == filter.category) &&
                 (filter.amc == "All" || s.amc == filter.amc)
@@ -356,7 +374,8 @@ class MfRepository(private val context: Context) {
             return@withContext false to "Compare analytics are available for Growth plans only. $label NAV price returns exclude distributions and bonus units."
         }
         val res = dbHelper.toggleCompare(schemeCode)
-        notifyChanged()
+        // Only refresh on an actual change; cap rejections (err != null) changed nothing.
+        if (res.second == null) notifyChanged()
         res
     }
 
@@ -596,7 +615,8 @@ class MfRepository(private val context: Context) {
                         unrealizedPnlPercent = unrealizedPct,
                         realizedPnl = realizedForScheme,
                         dayChangeValue = dayChange,
-                        xirrPercent = xirr
+                        xirrPercent = xirr,
+                        optionType = scheme?.optionType ?: ""
                     )
                 )
             }

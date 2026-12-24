@@ -262,6 +262,13 @@ fun HomeScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    if (portfolio.holdings.any { !it.supportsTotalReturnAnalytics }) {
+                                        Text(
+                                            "excl. IDCW payouts/bonus units in NAV",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -324,6 +331,14 @@ fun HomeScreen(
                                         .background(lossColor())
                                 )
                             }
+                        }
+                        if (isSnapshotLoaded) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Advancing/declining counts Growth plans only.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

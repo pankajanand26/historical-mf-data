@@ -80,4 +80,18 @@ class AmfiCsvParserTest {
         assertEquals(165.4321, parsed[0].nav, 1e-6)
         assertEquals("2026-12-21", parsed[0].date)
     }
+
+    @Test
+    fun classifyOptionPrefersExplicitOptionOverNameTokens() {
+        // Bonus plan of a fund whose name contains "Growth" (catalog codes 100376/118665)
+        assertEquals("Bonus", AmfiCsvParser.classifyOption("Bonus Option", "Nippon India Growth Mid Cap Fund"))
+        // Growth plan of a "Dividend Yield" fund (26 catalog schemes)
+        assertEquals("Growth", AmfiCsvParser.classifyOption("GROWTH", "Aditya Birla Sun Life Dividend Yield Fund"))
+        assertEquals("IDCW", AmfiCsvParser.classifyOption("Income Distribution cum Capital Withdrawal", "Some Fund"))
+        assertEquals("IDCW", AmfiCsvParser.classifyOption("IDCW Payout", "Some Growth Fund"))
+        // Blank/uninformative option falls back to the name (legacy schema)
+        assertEquals("Growth", AmfiCsvParser.classifyOption("", "HDFC Flexi Cap Fund - Direct Plan - Growth Option"))
+        assertEquals("IDCW", AmfiCsvParser.classifyOption("", "HDFC Flexi Cap Fund - Direct Plan - IDCW"))
+        assertEquals("Other", AmfiCsvParser.classifyOption("", "Plain Fund"))
+    }
 }
