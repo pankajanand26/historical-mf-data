@@ -26,3 +26,5 @@ cd android
 gradle testDebugUnitTest assembleDebug
 ```
 Or open the `android/` directory directly in Android Studio.
+
+Unit tests include `SchemeFilterSqlExecutionTest`, which executes the production picker SQL against a real SQLite database using Python's stdlib `sqlite3` (requires `python3`; skipped tests are rejected in CI).

@@ -56,6 +56,13 @@ jobs:
           fi
           tail -n 30 build.log
 
+      - name: Ensure no unit tests were skipped
+        run: |
+          if grep -R -n '<skipped' app/build/test-results/testDebugUnitTest/*.xml; then
+            echo "::error::One or more unit tests were skipped; SQLite execution tests require python3 with the sqlite3 module."
+            exit 1
+          fi
+
       - name: Prepare APK filename
         run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/MFExplorer-debug.apk
 
