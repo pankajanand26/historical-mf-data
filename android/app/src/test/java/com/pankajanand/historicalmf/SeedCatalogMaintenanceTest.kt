@@ -5,12 +5,14 @@ import com.pankajanand.historicalmf.data.SeedCatalogBackend
 import com.pankajanand.historicalmf.data.ensureSeedCatalogLoaded
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class SeedCatalogMaintenanceTest {
 
-    private class FakeBackend(
+    private open class FakeBackend(
         var seeded: Boolean,
         val meta: MutableMap<String, String> = mutableMapOf()
     ) : SeedCatalogBackend {
@@ -64,6 +66,11 @@ class SeedCatalogMaintenanceTest {
         assertEquals(listOf("loadCatalogCsv", "pruneCompare"), backend.events.filter { it == "loadCatalogCsv" || it == "pruneCompare" })
         assertTrue(backend.events.indexOf("loadCatalogCsv") < backend.events.indexOf("pruneCompare"))
         assertEquals("true", backend.meta[MfDatabaseHelper.META_OPTION_TYPES_FIXED_V3])
+        // Repair-only reload must not rewrite seed/full-catalog loaded markers.
+        assertNull(backend.meta[MfDatabaseHelper.META_SEED_LOADED])
+        assertEquals("true", backend.meta[MfDatabaseHelper.META_FULL_CATALOG_LOADED])
+        assertFalse(backend.events.contains("setMeta:${MfDatabaseHelper.META_SEED_LOADED}=true"))
+        assertFalse(backend.events.contains("setMeta:${MfDatabaseHelper.META_FULL_CATALOG_LOADED}=true"))
         assertEquals("2025-06-01T10:00:00", backend.meta[MfDatabaseHelper.META_LAST_SYNC])
         assertTrue(backend.events.contains("refreshLatestNav"))
         assertTrue(backend.events.contains("notifyChanged"))
@@ -103,6 +110,32 @@ class SeedCatalogMaintenanceTest {
         ensureSeedCatalogLoaded(backend) { "T" }
 
         assertEquals(listOf("pruneCompare"), backend.events)
+    }
+
+    @Test
+    fun catalogLoadFailurePropagatesWithoutWritingRepairMetaOrPruning() {
+        val backend = object : FakeBackend(
+            seeded = true,
+            meta = mutableMapOf(MfDatabaseHelper.META_FULL_CATALOG_LOADED to "true")
+        ) {
+            override fun loadCatalogCsv(): Int {
+                events.add("loadCatalogCsv")
+                throw IllegalStateException("catalog read failed")
+            }
+        }
+
+        try {
+            ensureSeedCatalogLoaded(backend) { "T" }
+            fail("Expected IllegalStateException")
+        } catch (e: IllegalStateException) {
+            assertEquals("catalog read failed", e.message)
+        }
+
+        assertNull(backend.meta[MfDatabaseHelper.META_OPTION_TYPES_FIXED])
+        assertNull(backend.meta[MfDatabaseHelper.META_OPTION_TYPES_FIXED_V3])
+        assertFalse(backend.events.contains("pruneCompare"))
+        assertFalse(backend.events.contains("notifyChanged"))
+        assertFalse(backend.events.contains("refreshLatestNav"))
     }
 
     @Test

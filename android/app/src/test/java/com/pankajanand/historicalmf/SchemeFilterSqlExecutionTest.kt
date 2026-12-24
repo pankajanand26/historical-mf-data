@@ -9,11 +9,15 @@ import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.SchemeFilter
 import com.pankajanand.historicalmf.domain.SortOption
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import com.pankajanand.historicalmf.domain.SebiCategories
 import java.io.IOException
+import java.time.LocalDate
 import java.util.Base64
+import java.util.concurrent.TimeUnit
 
 /**
  * Executes the exact production picker SQL (schema, count, search) against a real SQLite
@@ -35,16 +39,22 @@ class SchemeFilterSqlExecutionTest {
 
     private val navCounts = mapOf(1 to 15, 2 to 12, 3 to 5, 4 to 20, 5 to 12, 6 to 13, 7 to 25)
 
+    private fun sqlLiteral(value: String): String = "'" + value.replace("'", "''") + "'"
+
     private val seedSql: List<String> = buildList {
         for (s in schemes) {
             add(
                 "INSERT INTO scheme_data (scheme_code, scheme_name, amc, category, plan, option_type, latest_nav, prev_nav) " +
-                    "VALUES (${s.schemeCode}, '${s.schemeName}', '${s.amc}', '${s.category}', '${s.plan}', '${s.optionType}', ${s.latestNav}, ${s.prevNav})"
+                    "VALUES (${s.schemeCode}, ${sqlLiteral(s.schemeName)}, ${sqlLiteral(s.amc)}, ${sqlLiteral(s.category)}, ${sqlLiteral(s.plan)}, ${sqlLiteral(s.optionType)}, ${s.latestNav}, ${s.prevNav})"
             )
         }
+        add("INSERT INTO watchlist (scheme_code, added_at) VALUES (2, 1)")
+        add("INSERT INTO compare_list (scheme_code, added_at) VALUES (5, 1)")
+        val baseDate = LocalDate.of(2025, 1, 1)
         for ((code, count) in navCounts) {
             for (day in 1..count) {
-                add("INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '2025-01-${String.format("%02d", day)}', 10.0)")
+                val date = baseDate.plusDays((day - 1).toLong())
+                add("INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '$date', 10.0)")
             }
         }
     }
@@ -74,10 +84,85 @@ class SchemeFilterSqlExecutionTest {
         val fuzzy = filterFuzzyCatalog(schemes, pickerFilter, navCounts, matchedCategories = null)
         assertEquals(setOf("1", "2", "5", "6"), fuzzy.map { it.schemeCode.toString() }.toSet())
         assertEquals(results[1].rows.map { it[0] }.toSet(), fuzzy.map { it.schemeCode.toString() }.toSet())
+
+        // Pagination slice of the same ordering: [1, 6, 2, 5] -> offset 2, limit 2.
+        val page = querySqlite(
+            listOf(buildSchemeSearchQuery(filter, limit = 2, offset = 2, matchedCategories = emptyList()))
+        )
+        assertEquals(listOf("2", "5"), page[0].rows.map { it[0] })
+    }
+
+    @Test
+    fun defaultAndLikePlanAmcFiltersExecuteAgainstSqlite() {
+        val defaultFilter = SchemeFilter()
+        val defaultResults = querySqlite(
+            listOf(
+                buildSchemeCountQuery(defaultFilter, emptyList()),
+                buildSchemeSearchQuery(defaultFilter, 100, 0, emptyList())
+            )
+        )
+        assertEquals("7", defaultResults[0].rows.single().single())
+        assertEquals(
+            listOf("1", "2", "4", "5", "7", "3", "6"),
+            defaultResults[1].rows.map { it[0] }
+        )
+        assertEquals(defaultResults[0].rows.single().single().toInt(), defaultResults[1].rows.size)
+
+        // Watchlist/compare joins are populated for codes 2 and 5 in the seed.
+        val watchIdx = defaultResults[1].columns.indexOf("is_watch")
+        val compIdx = defaultResults[1].columns.indexOf("is_comp")
+        val byCode = defaultResults[1].rows.associateBy { it[0] }
+        assertEquals("1", byCode.getValue("2")[watchIdx])
+        assertEquals("1", byCode.getValue("5")[compIdx])
+        assertEquals("0", byCode.getValue("1")[watchIdx])
+        assertEquals("0", byCode.getValue("1")[compIdx])
+
+        val like = querySqlite(
+            listOf(buildSchemeSearchQuery(SchemeFilter(query = "Alpha"), 100, 0, emptyList()))
+        )
+        assertEquals("Alpha Growth Fund", like[0].rows.single()[1])
+
+        val planAmc = querySqlite(
+            listOf(
+                buildSchemeSearchQuery(
+                    SchemeFilter(plan = "Direct", amc = "Beta AMC"),
+                    100,
+                    0,
+                    emptyList()
+                )
+            )
+        )
+        assertEquals(listOf("2"), planAmc[0].rows.map { it[0] })
+    }
+
+    @Test
+    fun emptyMatchedCategoriesYieldZeroRowsInSql() {
+        val filter = SchemeFilter(category = "Equity")
+        val results = querySqlite(
+            listOf(
+                buildSchemeCountQuery(filter, emptyList()),
+                buildSchemeSearchQuery(filter, 100, 0, emptyList())
+            )
+        )
+        assertEquals("0", results[0].rows.single().single())
+        assertTrue("expected no rows but was ${results[1].rows}", results[1].rows.isEmpty())
     }
 
     @Test
     fun categoryPredicateMatchesFuzzyRawCategoryFiltering() {
+        // Production resolver maps SEBI names to raw AMFI category strings. The seed
+        // below uses simplified category labels, so the SQL/fuzzy parity part uses the
+        // equivalent matched list; the blank-category part goes through the resolver.
+        val realisticRaw = listOf(
+            "Open Ended Schemes ( Equity Scheme - Flexi Cap Fund )",
+            "Open Ended Schemes ( Debt Scheme - Liquid Fund )",
+            ""
+        )
+        assertEquals(
+            listOf("Open Ended Schemes ( Equity Scheme - Flexi Cap Fund )"),
+            SebiCategories.matchingRawCategories(realisticRaw, "Flexi Cap Fund", null)
+        )
+        val allRaw = listOf("Equity", "Debt", "")
         val matchedCategories = listOf("Equity")
         val sqlFilter = SchemeFilter(category = "Equity")
         val results = querySqlite(
@@ -88,6 +173,25 @@ class SchemeFilterSqlExecutionTest {
         val fuzzyFilter = SchemeFilter(query = "Fund", category = "Equity")
         val fuzzy = filterFuzzyCatalog(schemes, fuzzyFilter, navCounts, matchedCategories.toSet())
         assertEquals(setOf("1", "2", "3", "4", "7"), fuzzy.map { it.schemeCode.toString() }.toSet())
+
+        // Blank raw category classifies as "Other Schemes" and must be included end-to-end.
+        val otherMatched = SebiCategories.matchingRawCategories(
+            allRawCategories = allRaw,
+            sebiCategoryName = "Other Schemes",
+            sebiGroup = null
+        )
+        assertEquals(listOf(""), otherMatched)
+        val otherResults = querySqlite(
+            listOf(
+                buildSchemeSearchQuery(
+                    SchemeFilter(category = "Other Schemes"),
+                    100,
+                    0,
+                    otherMatched
+                )
+            )
+        )
+        assertEquals(listOf("6"), otherResults[0].rows.map { it[0] })
     }
 
     @Test
@@ -97,10 +201,33 @@ class SchemeFilterSqlExecutionTest {
             listOf(buildSchemeSearchQuery(sqlFilter, 100, 0, emptyList()))
         )
         assertEquals(setOf("1", "2", "3", "5", "6"), results[0].rows.map { it[0] }.toSet())
+        // Ordering: +9.09% (Beta, Echo by name), +7.14% (Alpha), -7.14% (Gamma, Zeta).
+        assertEquals(listOf("2", "5", "1", "3", "6"), results[0].rows.map { it[0] })
 
         val fuzzyFilter = SchemeFilter(query = "Fund", sort = SortOption.DAY_CHANGE_DESC)
         val fuzzy = filterFuzzyCatalog(schemes, fuzzyFilter, navCounts, matchedCategories = null)
         assertEquals(setOf("1", "2", "3", "5", "6"), fuzzy.map { it.schemeCode.toString() }.toSet())
+
+        // Ascending day-change and NAV sorts execute with the same Growth predicate.
+        val ascNav = querySqlite(
+            listOf(
+                buildSchemeSearchQuery(
+                    SchemeFilter(sort = SortOption.DAY_CHANGE_ASC),
+                    100,
+                    0,
+                    emptyList()
+                ),
+                buildSchemeSearchQuery(
+                    SchemeFilter(sort = SortOption.NAV_DESC),
+                    100,
+                    0,
+                    emptyList()
+                )
+            )
+        )
+        assertEquals(listOf("3", "6", "1", "2", "5"), ascNav[0].rows.map { it[0] })
+        // NAV_DESC is not Growth-restricted (only 1D day sorts are): Bonus 25, IDCW 20 first.
+        assertEquals(listOf("7", "4", "1", "3", "6", "2", "5"), ascNav[1].rows.map { it[0] })
     }
 
     private fun b64(value: String): String =
@@ -119,16 +246,32 @@ class SchemeFilterSqlExecutionTest {
             }
         }
         val process = try {
-            ProcessBuilder("python3", "-c", PYTHON_HELPER).start()
+            ProcessBuilder("python3", "-c", PYTHON_HELPER)
+                .redirectErrorStream(true)
+                .start()
         } catch (_: IOException) {
             assumeTrue("python3 with sqlite3 is required for SQL execution tests", false)
             return emptyList()
         }
+        // Drain stdout/stderr (merged) concurrently while writing stdin so a full
+        // pipe buffer can never deadlock, and bound the helper with a timeout.
+        val outputHolder = arrayOfNulls<String>(1)
+        val reader = Thread {
+            outputHolder[0] = process.inputStream.bufferedReader(Charsets.UTF_8).readText()
+        }
+        reader.start()
         process.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
             writer.write(payload)
         }
-        val output = process.inputStream.bufferedReader(Charsets.UTF_8).readText()
-        val exit = process.waitFor()
+        val finished = process.waitFor(30, TimeUnit.SECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            reader.join(5000)
+            fail("SQLite helper timed out after 30s:\n${outputHolder[0].orEmpty()}")
+        }
+        reader.join()
+        val exit = process.exitValue()
+        val output = outputHolder[0].orEmpty()
         if (exit != 0) {
             if (output.contains("No module named") && output.contains("sqlite3")) {
                 assumeTrue("python3 sqlite3 module unavailable", false)

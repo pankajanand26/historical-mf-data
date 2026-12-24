@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.pankajanand.historicalmf.data.MfRepository
+import com.pankajanand.historicalmf.data.buildPickerSchemeFilter
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.TimeRange
@@ -344,7 +345,7 @@ fun SchemePickerDialog(
 
     LaunchedEffect(query, withHistoryOnly, growthOnly) {
         if (query.isNotEmpty()) delay(150)
-        val filter = com.pankajanand.historicalmf.data.buildPickerSchemeFilter(
+        val filter = buildPickerSchemeFilter(
             query = query,
             withHistoryOnly = withHistoryOnly,
             growthOnly = growthOnly

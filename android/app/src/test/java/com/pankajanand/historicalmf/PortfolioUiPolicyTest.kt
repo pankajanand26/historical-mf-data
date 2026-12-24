@@ -43,15 +43,24 @@ class PortfolioUiPolicyTest {
     fun holdingBasisLabelShowsOnlyForKnownNonGrowthAndReflectsRecordedPayouts() {
         assertNull(holdingBasisLabel(holding("")))
         assertNull(holdingBasisLabel(holding("Growth")))
-        assertEquals(HOLDING_BASIS_UNRECORDED_LABEL, holdingBasisLabel(holding("IDCW")))
+        // Pin the exact user-facing literals (not just the constants they return).
         assertEquals(
-            HOLDING_BASIS_RECORDED_LABEL,
+            "NAV price only — record DIVIDEND/BONUS txns to include payouts & bonus units",
+            holdingBasisLabel(holding("IDCW"))
+        )
+        assertEquals(
+            "NAV price basis + recorded DIVIDEND/BONUS below",
             holdingBasisLabel(holding("IDCW", dividendIncome = 50.0))
         )
         assertEquals(
-            HOLDING_BASIS_RECORDED_LABEL,
+            "NAV price basis + recorded DIVIDEND/BONUS below",
             holdingBasisLabel(holding("Bonus", bonusUnits = 5.0))
         )
+        assertEquals(
+            "NAV price only — record DIVIDEND/BONUS txns to include payouts & bonus units",
+            HOLDING_BASIS_UNRECORDED_LABEL
+        )
+        assertEquals("NAV price basis + recorded DIVIDEND/BONUS below", HOLDING_BASIS_RECORDED_LABEL)
     }
 
     @Test
@@ -59,8 +68,12 @@ class PortfolioUiPolicyTest {
         assertNull(portfolioBasisNote(PortfolioSummary()))
         assertNull(portfolioBasisNote(PortfolioSummary(holdings = listOf(holding(""), holding("Growth")))))
         assertEquals(
-            PORTFOLIO_BASIS_NOTE,
+            "Includes IDCW/Bonus holdings: unrecorded payouts/bonus units are excluded from NAV-price P&L; recorded DIVIDEND/BONUS are shown separately.",
             portfolioBasisNote(PortfolioSummary(holdings = listOf(holding("Growth"), holding("IDCW"))))
+        )
+        assertEquals(
+            "Includes IDCW/Bonus holdings: unrecorded payouts/bonus units are excluded from NAV-price P&L; recorded DIVIDEND/BONUS are shown separately.",
+            PORTFOLIO_BASIS_NOTE
         )
     }
 }
