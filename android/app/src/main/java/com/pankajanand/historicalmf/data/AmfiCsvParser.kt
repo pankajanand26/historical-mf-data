@@ -205,7 +205,28 @@ object AmfiCsvParser {
         // The explicit AMFI option field wins over fund-name tokens (e.g. a Growth plan
         // of a "Dividend Yield" fund, or a Bonus plan of a "Growth" fund). The scheme
         // name is only a fallback for legacy rows with a blank/uninformative option.
-        return classifyToken(rawOption) ?: classifyToken(schemeName) ?: "Other"
+        return classifyToken(rawOption)
+            ?: classifyTrailingOption(schemeName)
+            ?: classifyToken(schemeName)
+            ?: "Other"
+    }
+
+    /**
+     * Legacy NAVAll rows embed the option as the trailing name segment
+     * ("… - Regular Plan - Growth Option", "… - Direct Plan - IDCW"). That trailing
+     * segment must win over generic fund-name tokens, otherwise a Dividend Yield
+     * fund's Growth plan ("…Dividend Yield Fund - Regular Plan - Growth Option")
+     * is misclassified as IDCW by the "dividend" token.
+     */
+    private fun classifyTrailingOption(schemeName: String): String? {
+        val normalized = schemeName.trim().lowercase(Locale.ENGLISH)
+        if (normalized.endsWith("income distribution cum capital withdrawal")) return "IDCW"
+        val match = Regex("""(growth|idcw|bonus|dividend)( option)?$""").find(normalized) ?: return null
+        return when (match.groupValues[1]) {
+            "growth" -> "Growth"
+            "bonus" -> "Bonus"
+            else -> "IDCW"
+        }
     }
 
     fun parseDateIso(raw: String): String? {

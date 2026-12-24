@@ -99,6 +99,26 @@ class FuzzySearchTest {
     }
 
     @Test
+    fun historyTiebreakPrefersMoreNavPointsForEqualRelevance() {
+        val schemes = listOf(
+            Scheme(schemeCode = 1, schemeName = "Test Fund", plan = "Direct", optionType = "Growth"),
+            Scheme(schemeCode = 2, schemeName = "Test Fund", plan = "Direct", optionType = "Growth")
+        )
+        val counts = mapOf(1 to 10, 2 to 100)
+
+        val plain = FuzzySearch.filterAndRank(schemes, "test fund")
+        assertEquals(1, plain.first().schemeCode)
+
+        val historyFirst = FuzzySearch.filterAndRank(
+            schemes = schemes,
+            rawQuery = "test fund",
+            navCounts = counts,
+            sortByHistoryDesc = true
+        )
+        assertEquals(2, historyFirst.first().schemeCode)
+    }
+
+    @Test
     fun exactCodeAndIsinRankFirst() {
         val rCode = FuzzySearch.filterAndRank(sampleSchemes, "120716")
         assertEquals(120716, rCode.first().schemeCode)

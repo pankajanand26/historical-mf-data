@@ -33,7 +33,7 @@ class SchemeFilterSqlTest {
 
         assertTrue(buildNavHistoryJoinSql(filter).startsWith("INNER JOIN ("))
         assertEquals(
-            "COALESCE(nc.cnt, 0) DESC, s.scheme_name ASC",
+            "COALESCE(nc.cnt, 0) DESC, s.scheme_name ASC, s.scheme_code ASC",
             buildSchemeOrderSql(filter)
         )
     }
@@ -44,21 +44,29 @@ class SchemeFilterSqlTest {
 
         assertTrue(buildNavHistoryJoinSql(filter).startsWith("LEFT JOIN ("))
         assertEquals(
-            "COALESCE(nc.cnt, 0) DESC, s.scheme_name ASC",
+            "COALESCE(nc.cnt, 0) DESC, s.scheme_name ASC, s.scheme_code ASC",
             buildSchemeOrderSql(filter)
         )
     }
 
     @Test
     fun searchOrderPreservesExistingSortOptions() {
-        assertEquals("s.scheme_name ASC", buildSchemeOrderSql(SchemeFilter()))
+        assertEquals("s.scheme_name ASC, s.scheme_code ASC", buildSchemeOrderSql(SchemeFilter()))
         assertEquals(
-            "COALESCE(s.latest_nav, 0) DESC",
+            "COALESCE(s.latest_nav, 0) DESC, s.scheme_code ASC",
             buildSchemeOrderSql(SchemeFilter(sort = SortOption.NAV_DESC))
+        )
+        assertEquals(
+            "s.scheme_code ASC",
+            buildSchemeOrderSql(SchemeFilter(sort = SortOption.CODE_ASC))
         )
         assertTrue(
             buildSchemeOrderSql(SchemeFilter(sort = SortOption.DAY_CHANGE_DESC))
                 .contains("prev_nav IS NOT NULL")
+        )
+        assertTrue(
+            buildSchemeOrderSql(SchemeFilter(sort = SortOption.DAY_CHANGE_DESC))
+                .contains("s.scheme_code ASC")
         )
     }
 }

@@ -342,10 +342,10 @@ private fun PortfolioHeroCard(summary: PortfolioSummary) {
                     }
                 }
             }
-            if (summary.holdings.any { !it.supportsTotalReturnAnalytics }) {
+            if (summary.holdings.any { it.isKnownNonGrowth }) {
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "Includes IDCW/Bonus holdings: P&L/XIRR use NAV plus any recorded DIVIDEND/BONUS transactions.",
+                    "Includes IDCW/Bonus holdings: unrecorded payouts/bonus units are excluded from NAV-price P&L; recorded DIVIDEND/BONUS are shown separately.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -383,9 +383,13 @@ private fun HoldingCard(holding: HoldingSummary, onClick: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (!holding.supportsTotalReturnAnalytics) {
+                    if (holding.isKnownNonGrowth) {
                         Text(
-                            "NAV price only — record DIVIDEND/BONUS txns to include payouts & bonus units",
+                            if (holding.hasRecordedDistributions) {
+                                "NAV price basis + recorded DIVIDEND/BONUS below"
+                            } else {
+                                "NAV price only — record DIVIDEND/BONUS txns to include payouts & bonus units"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

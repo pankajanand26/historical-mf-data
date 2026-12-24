@@ -133,7 +133,7 @@ object FuzzySearch {
 
         // Small tie-breaker boost for Direct Growth plans when scores tie
         if (scheme.plan == "Direct") totalScore += 15
-        if (scheme.optionType == "Growth") totalScore += 10
+        if (scheme.optionType.trim().equals("Growth", ignoreCase = true)) totalScore += 10
         return totalScore
     }
 
@@ -259,7 +259,9 @@ object FuzzySearch {
     fun filterAndRank(
         schemes: List<Scheme>,
         rawQuery: String,
-        sort: SortOption = SortOption.NAME_ASC
+        sort: SortOption = SortOption.NAME_ASC,
+        navCounts: Map<Int, Int> = emptyMap(),
+        sortByHistoryDesc: Boolean = false
     ): List<Scheme> {
         val q = rawQuery.trim()
         if (q.isEmpty()) return schemes
@@ -270,11 +272,32 @@ object FuzzySearch {
             if (score > 0) scored.add(s to score)
         }
 
-        val comparator = when (sort) {
-            SortOption.NAME_ASC -> compareByDescending<Pair<Scheme, Int>> { it.second }.thenBy { it.first.schemeName }
-            SortOption.NAV_DESC -> compareByDescending<Pair<Scheme, Int>> { it.first.latestNav ?: 0.0 }
-            SortOption.DAY_CHANGE_DESC -> compareByDescending<Pair<Scheme, Int>> { it.first.dayChangePercent ?: -999.0 }
-            SortOption.DAY_CHANGE_ASC -> compareBy<Pair<Scheme, Int>> { it.first.dayChangePercent ?: 999.0 }
+        fun historyDesc(): Comparator<Pair<Scheme, Int>> =
+            compareByDescending { (navCounts[it.first.schemeCode] ?: 0) }
+
+        // Optional history-size tiebreak mirrors the SQL picker ordering for typed
+        // queries: equal relevance (or equal sort keys) prefer more NAV points.
+        val comparator: Comparator<Pair<Scheme, Int>> = when (sort) {
+            SortOption.NAME_ASC ->
+                if (sortByHistoryDesc) {
+                    compareByDescending<Pair<Scheme, Int>> { it.second }
+                        .then(historyDesc())
+                        .thenBy { it.first.schemeName }
+                        .thenBy { it.first.schemeCode }
+                } else {
+                    compareByDescending<Pair<Scheme, Int>> { it.second }
+                        .thenBy { it.first.schemeName }
+                        .thenBy { it.first.schemeCode }
+                }
+            SortOption.NAV_DESC ->
+                compareByDescending<Pair<Scheme, Int>> { it.first.latestNav ?: 0.0 }
+                    .thenBy { it.first.schemeCode }
+            SortOption.DAY_CHANGE_DESC ->
+                compareByDescending<Pair<Scheme, Int>> { it.first.dayChangePercent ?: -999.0 }
+                    .thenBy { it.first.schemeCode }
+            SortOption.DAY_CHANGE_ASC ->
+                compareBy<Pair<Scheme, Int>> { it.first.dayChangePercent ?: 999.0 }
+                    .thenBy { it.first.schemeCode }
             SortOption.CODE_ASC -> compareBy<Pair<Scheme, Int>> { it.first.schemeCode }
         }
         return scored.sortedWith(comparator).map { it.first }

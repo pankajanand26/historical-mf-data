@@ -48,11 +48,13 @@ object PortfolioMath {
         var realizedPnl = 0.0
         var dividendIncome = 0.0
         var bonusUnits = 0.0
+        var seenBuy = false
         val cashFlows = mutableListOf<CashFlow>()
 
         for (tx in ordered) {
             when (tx.txType) {
                 TxType.BUY -> {
+                    if (tx.units.isFinite() && tx.units > UNIT_EPSILON) seenBuy = true
                     val totalCostBefore = unitsHeld * avgCostNav
                     val newUnits = unitsHeld + tx.units
                     avgCostNav = if (newUnits > 0.0) (totalCostBefore + tx.amount) / newUnits else 0.0
@@ -60,8 +62,11 @@ object PortfolioMath {
                     cashFlows.add(CashFlow(tx.date, -tx.amount))
                 }
                 TxType.DIVIDEND -> {
+                    // A payout recorded before any BUY (or orphaned by deleting its BUY)
+                    // has no holding behind it and must not invent income/XIRR cash flow.
+                    // After a recorded BUY it still counts even if fully redeemed meanwhile.
                     val income = if (tx.amount.isFinite() && tx.amount > 0.0) tx.amount else 0.0
-                    if (income > 0.0) {
+                    if (income > 0.0 && seenBuy) {
                         dividendIncome += income
                         cashFlows.add(CashFlow(tx.date, income))
                     }

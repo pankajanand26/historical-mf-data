@@ -297,13 +297,13 @@ class MfDatabaseHelper(private val context: Context) :
             args.add(filter.plan)
         }
         if (filter.optionType != "All") {
-            whereClauses.add("s.option_type = ?")
+            whereClauses.add("LOWER(TRIM(s.option_type)) = LOWER(TRIM(?))")
             args.add(filter.optionType)
         }
         if (filter.sort == SortOption.DAY_CHANGE_DESC || filter.sort == SortOption.DAY_CHANGE_ASC) {
             // 1D ranks are Growth-only (labelled "· Growth"): an IDCW NAV drop on a
             // payout date (or Bonus drop on a bonus issue) is not an investor loss.
-            whereClauses.add("LOWER(s.option_type) = 'growth'")
+            whereClauses.add("LOWER(TRIM(s.option_type)) = 'growth'")
         }
         if (filter.sebiGroup != null || filter.category != "All") {
             val allRaw = getDistinctCategories()
@@ -380,7 +380,7 @@ class MfDatabaseHelper(private val context: Context) :
             LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
             LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
             WHERE s.latest_nav IS NOT NULL AND s.prev_nav IS NOT NULL AND s.prev_nav > 0
-              AND s.option_type = 'Growth'
+              AND LOWER(TRIM(s.option_type)) = 'growth'
               AND ABS((s.latest_nav - s.prev_nav) / s.prev_nav) < 0.25
               AND $filterCond
             ORDER BY ((s.latest_nav - s.prev_nav) / s.prev_nav) $order
@@ -403,9 +403,9 @@ class MfDatabaseHelper(private val context: Context) :
             totalSchemes = queryInt("SELECT COUNT(*) FROM scheme_data"),
             totalAmcs = queryInt("SELECT COUNT(DISTINCT amc) FROM scheme_data WHERE amc != ''"),
             totalCategories = queryInt("SELECT COUNT(DISTINCT category) FROM scheme_data WHERE category != ''"),
-            gainersCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav > prev_nav AND LOWER(option_type) = 'growth'"),
-            losersCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav < prev_nav AND LOWER(option_type) = 'growth'"),
-            flatCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav = prev_nav AND LOWER(option_type) = 'growth'"),
+            gainersCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav > prev_nav AND LOWER(TRIM(option_type)) = 'growth'"),
+            losersCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav < prev_nav AND LOWER(TRIM(option_type)) = 'growth'"),
+            flatCount = queryInt("SELECT COUNT(*) FROM scheme_data WHERE latest_nav IS NOT NULL AND prev_nav IS NOT NULL AND prev_nav > 0 AND latest_nav = prev_nav AND LOWER(TRIM(option_type)) = 'growth'"),
             latestDate = latestDate
         )
     }
@@ -529,7 +529,7 @@ class MfDatabaseHelper(private val context: Context) :
             FROM compare_list c
             INNER JOIN scheme_data s ON s.scheme_code = c.scheme_code
             LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
-            WHERE LOWER(s.option_type) = 'growth'
+            WHERE LOWER(TRIM(s.option_type)) = 'growth'
             ORDER BY c.added_at ASC
         """.trimIndent()
         return db.rawQuery(sql, null).use { c ->
@@ -553,7 +553,7 @@ class MfDatabaseHelper(private val context: Context) :
                 """
                 SELECT COUNT(*) FROM compare_list c
                 INNER JOIN scheme_data s ON s.scheme_code = c.scheme_code
-                WHERE LOWER(s.option_type) = 'growth'
+                WHERE LOWER(TRIM(s.option_type)) = 'growth'
                 """.trimIndent(),
                 null
             ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
@@ -585,7 +585,7 @@ class MfDatabaseHelper(private val context: Context) :
         writableDatabase.execSQL(
             """
             DELETE FROM compare_list
-            WHERE scheme_code NOT IN (SELECT scheme_code FROM scheme_data WHERE LOWER(option_type) = 'growth')
+            WHERE scheme_code NOT IN (SELECT scheme_code FROM scheme_data WHERE LOWER(TRIM(option_type)) = 'growth')
             """.trimIndent()
         )
     }
@@ -603,12 +603,14 @@ class MfDatabaseHelper(private val context: Context) :
         return db.rawQuery(sql, null).use { c ->
             val list = mutableListOf<PortfolioTransaction>()
             while (c.moveToNext()) {
+                // Skip unknown/corrupt tx_type values instead of misreading them as BUY.
+                val storedType = TxType.fromStored(c.getString(3)) ?: continue
                 list.add(
                     PortfolioTransaction(
                         id = c.getLong(0),
                         schemeCode = c.getInt(1),
                         schemeName = c.getString(2),
-                        txType = TxType.fromStored(c.getString(3)),
+                        txType = storedType,
                         date = LocalDate.parse(c.getString(4)),
                         amount = c.getDouble(5),
                         nav = c.getDouble(6),
@@ -942,6 +944,7 @@ class MfDatabaseHelper(private val context: Context) :
         const val META_SEED_LOADED = "seed_loaded"
         const val META_FULL_CATALOG_LOADED = "full_catalog_2006_v3"
         const val META_OPTION_TYPES_FIXED = "option_types_fixed_v2"
+        const val META_OPTION_TYPES_FIXED_V3 = "option_types_fixed_v3"
         const val META_THEME_MODE = "theme_mode"
         const val META_RISK_FREE_RATE = "risk_free_rate_pct"
     }

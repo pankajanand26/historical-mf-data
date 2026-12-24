@@ -310,6 +310,29 @@ class PortfolioLedgerTest {
     }
 
     @Test
+    fun addTransactionRejectsFutureDatedTransactions() {
+        val store = FakePortfolioTransactionStore(
+            listOf(tx(1, TxType.BUY, "2025-01-01", 10_000.0, 100.0, 100.0))
+        )
+        val ledger = PortfolioLedger(store)
+        val future = LocalDate.now().plusDays(1).toString()
+
+        assertEquals(
+            "Enter a date no later than today.",
+            ledger.addTransactionOrError(tx(0, TxType.BUY, future, 1_000.0, 100.0, 10.0))
+        )
+        assertEquals(
+            "Enter a date no later than today.",
+            ledger.addTransactionOrError(tx(0, TxType.DIVIDEND, future, 100.0, 0.0, 0.0))
+        )
+        assertEquals(
+            "Enter a date no later than today.",
+            ledger.addTransactionOrError(tx(0, TxType.BONUS, future, 0.0, 0.0, 5.0))
+        )
+        assertEquals(1, store.transactions.size)
+    }
+
+    @Test
     fun addTransactionOrErrorReturnsMessageForNonFiniteSellUnits() {
         val store = FakePortfolioTransactionStore(
             listOf(tx(1, TxType.BUY, "2025-01-01", 10_000.0, 100.0, 100.0))

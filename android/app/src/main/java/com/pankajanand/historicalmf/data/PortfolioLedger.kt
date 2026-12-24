@@ -24,6 +24,9 @@ class PortfolioLedger(private val store: PortfolioTransactionStore) {
     fun getAllTransactions(): List<PortfolioTransaction> = store.getAllTransactions()
 
     fun addTransaction(tx: PortfolioTransaction): Long = synchronized(writeLock) {
+        if (tx.date.isAfter(LocalDate.now())) {
+            throw IllegalArgumentException("Enter a date no later than today.")
+        }
         val normalized = when (tx.txType) {
             TxType.DIVIDEND -> {
                 if (!tx.amount.isFinite() || tx.amount <= 0.0) {

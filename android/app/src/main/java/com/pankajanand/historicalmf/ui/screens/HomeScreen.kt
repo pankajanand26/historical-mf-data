@@ -262,9 +262,9 @@ fun HomeScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    if (portfolio.holdings.any { !it.supportsTotalReturnAnalytics }) {
+                                    if (portfolio.holdings.any { it.isKnownNonGrowth }) {
                                         Text(
-                                            "NAV price basis; record DIVIDEND/BONUS txns to include payouts",
+                                            "excl. unrecorded IDCW payouts/bonus units",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

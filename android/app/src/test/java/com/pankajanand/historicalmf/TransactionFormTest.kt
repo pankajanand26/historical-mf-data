@@ -202,12 +202,48 @@ class TransactionFormTest {
     }
 
     @Test
-    fun txTypeFromStoredMapsAllTypesAndDefaultsToBuy() {
+    fun txTypeFromStoredMapsAllTypesAndReturnsNullForUnknown() {
         assertEquals(TxType.BUY, TxType.fromStored("BUY"))
         assertEquals(TxType.SELL, TxType.fromStored("sell"))
         assertEquals(TxType.DIVIDEND, TxType.fromStored("DIVIDEND"))
         assertEquals(TxType.BONUS, TxType.fromStored(" bonus "))
-        assertEquals(TxType.BUY, TxType.fromStored(null))
-        assertEquals(TxType.BUY, TxType.fromStored("UNKNOWN"))
+        assertEquals(null, TxType.fromStored(null))
+        assertEquals(null, TxType.fromStored("UNKNOWN"))
+        assertEquals(null, TxType.fromStored(""))
+    }
+
+    @Test
+    fun futureDatesAreRejected() {
+        val future = LocalDate.now().plusDays(1).toString()
+        assertInvalid("Enter a date no later than today.", parse(dateText = future))
+        assertInvalid("Enter a date no later than today.", parse(txType = TxType.DIVIDEND, dateText = future))
+        assertInvalid("Enter a date no later than today.", parse(txType = TxType.BONUS, dateText = future))
+    }
+
+    @Test
+    fun dividendOnGrowthPlanIsRejected() {
+        val growth = scheme.copy(optionType = "Growth")
+        val result = parse(scheme = growth, txType = TxType.DIVIDEND)
+
+        assertTrue(result is TransactionFormResult.Invalid)
+        assertTrue((result as TransactionFormResult.Invalid).message.contains("Growth"))
+    }
+
+    @Test
+    fun bonusOnKnownNonBonusPlanIsRejectedButUnknownOptionIsAllowed() {
+        for (optionType in listOf("Growth", "IDCW")) {
+            val result = parse(scheme = scheme.copy(optionType = optionType), txType = TxType.BONUS, unitsText = "10")
+            assertTrue("$optionType was $result", result is TransactionFormResult.Invalid)
+        }
+        // Unknown/Other option metadata: soft-allow (classifier may be wrong).
+        assertTrue(parse(txType = TxType.BONUS, unitsText = "10") is TransactionFormResult.Valid)
+        assertTrue(
+            parse(scheme = scheme.copy(optionType = "Bonus"), txType = TxType.BONUS, unitsText = "10")
+                is TransactionFormResult.Valid
+        )
+        assertTrue(
+            parse(scheme = scheme.copy(optionType = "IDCW"), txType = TxType.DIVIDEND)
+                is TransactionFormResult.Valid
+        )
     }
 }

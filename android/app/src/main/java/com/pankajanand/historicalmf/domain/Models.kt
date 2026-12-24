@@ -22,8 +22,8 @@ enum class ReturnBasis(val label: String) {
          * Only the canonical Growth option is eligible for total-return analytics. All
          * ingestion paths canonicalise `optionType` via
          * [com.pankajanand.historicalmf.data.AmfiCsvParser.classifyOption] to
-         * `{Growth, IDCW, Bonus, Other}`, so this strict (trimmed, case-insensitive)
-         * equality matches the SQL/fuzzy `option_type = 'Growth'` predicates exactly.
+         * `{Growth, IDCW, Bonus, Other}`, and every SQL/fuzzy Growth predicate uses the
+         * same trimmed, case-insensitive equality (`LOWER(TRIM(option_type)) = 'growth'`).
          * Raw strings such as "Growth Option" are classified at ingest time and never
          * reach this check stored in the database.
          */
@@ -337,8 +337,12 @@ enum class TxType(val label: String) {
     BONUS("BONUS");
 
     companion object {
-        fun fromStored(raw: String?): TxType =
-            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: BUY
+        /**
+         * Maps a persisted `tx_type` string back to a type, or null for unknown/legacy
+         * values so callers can skip the row instead of silently treating it as a BUY.
+         */
+        fun fromStored(raw: String?): TxType? =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
     }
 }
 
@@ -381,6 +385,14 @@ data class HoldingSummary(
     /** False for IDCW/Bonus holdings: XIRR/P&L omit unrecorded distributions and bonus units. */
     val supportsTotalReturnAnalytics: Boolean
         get() = ReturnBasis.forOptionType(optionType).supportsTotalReturnAnalytics
+
+    /** True only when scheme metadata proves a non-Growth (NAV-price) holding. */
+    val isKnownNonGrowth: Boolean
+        get() = optionType.isNotBlank() && !supportsTotalReturnAnalytics
+
+    /** True when the user recorded at least one DIVIDEND/BONUS transaction for this holding. */
+    val hasRecordedDistributions: Boolean
+        get() = dividendIncome > 0.0 || bonusUnits > 0.0
 }
 
 data class AllocationSlice(

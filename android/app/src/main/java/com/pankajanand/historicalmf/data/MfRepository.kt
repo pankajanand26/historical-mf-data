@@ -87,10 +87,8 @@ class MfRepository(private val context: Context) {
         val needsSeed = !dbHelper.isSeeded()
         val needsFullCatalog = dbHelper.getMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED) != "true"
         val needsOptionFix = dbHelper.getMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED) != "true"
-        // Legacy non-Growth compare entries are hidden by Growth-only compare queries;
-        // prune them (and orphans) so they cannot strand invisibly in the table.
-        dbHelper.pruneNonGrowthCompareEntries()
-        if (needsSeed || needsFullCatalog || needsOptionFix) {
+        val needsOptionFixV3 = dbHelper.getMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED_V3) != "true"
+        if (needsSeed || needsFullCatalog || needsOptionFix || needsOptionFixV3) {
             if (needsSeed || needsFullCatalog) {
                 loadAssetCsv("seed_nav.csv")
                 dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
@@ -104,11 +102,17 @@ class MfRepository(private val context: Context) {
                 loadAssetCsv("catalog_latest.csv")
             }
             dbHelper.setMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED, "true")
+            dbHelper.setMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED_V3, "true")
             dbHelper.refreshLatestNavForAllSchemes()
             dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Catalog (9,240+ funds, 2006–2026 seed) — Sync GitHub Release for all history")
             dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
             notifyChanged()
         }
+        // Prune legacy non-Growth compare entries only AFTER any catalog repair reload
+        // above: entries misstored as IDCW pre-fix may be Growth again after repair and
+        // must not be deleted before they become valid. Growth-only compare queries hide
+        // true non-Growth rows, so pruning here (and every startup) prevents stranding.
+        dbHelper.pruneNonGrowthCompareEntries()
     }
 
     private fun loadAssetCsv(assetName: String): Int {
@@ -130,6 +134,8 @@ class MfRepository(private val context: Context) {
         dbHelper.refreshLatestNavForAllSchemes()
         dbHelper.setMeta(MfDatabaseHelper.META_SEED_LOADED, "true")
         dbHelper.setMeta(MfDatabaseHelper.META_FULL_CATALOG_LOADED, "true")
+        dbHelper.setMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED, "true")
+        dbHelper.setMeta(MfDatabaseHelper.META_OPTION_TYPES_FIXED_V3, "true")
         dbHelper.setMeta(MfDatabaseHelper.META_DATA_SOURCE, "Bundled AMFI Catalog (9,240+ funds, 2006–2026 seed)")
         dbHelper.setMeta(MfDatabaseHelper.META_LAST_SYNC, nowTimestamp())
         notifyChanged()
@@ -145,20 +151,42 @@ class MfRepository(private val context: Context) {
             cachedCatalogForSearch = it
         }
         val minPoints = filter.minNavPoints
-        val navCounts = minPoints?.let { dbHelper.getNavCountsByScheme() }
+        val navCounts = if (minPoints != null || filter.sortByNavPointsDesc) {
+            dbHelper.getNavCountsByScheme()
+        } else {
+            emptyMap()
+        }
+        // Mirror the SQL category predicate (raw-category IN list), including blank
+        // categories, instead of comparing classified short names.
+        val matchedCategories: Set<String>? =
+            if (filter.sebiGroup != null || filter.category != "All") {
+                com.pankajanand.historicalmf.domain.SebiCategories.matchingRawCategories(
+                    allRawCategories = dbHelper.getDistinctCategories(),
+                    sebiCategoryName = filter.category,
+                    sebiGroup = filter.sebiGroup
+                ).toSet()
+            } else {
+                null
+            }
         val prefiltered = catalog.filter { s ->
             (filter.plan == "All" || s.plan == filter.plan) &&
-                (filter.optionType == "All" || s.optionType == filter.optionType) &&
+                (filter.optionType == "All" ||
+                    s.optionType.trim().equals(filter.optionType.trim(), ignoreCase = true)) &&
                 // 1D gainers/losers are Growth-only, mirroring the SQL path, so IDCW
                 // payout-day NAV drops never rank as losses.
                 (filter.sort != SortOption.DAY_CHANGE_DESC && filter.sort != SortOption.DAY_CHANGE_ASC ||
-                    s.optionType.equals("Growth", ignoreCase = true)) &&
-                (minPoints == null || (navCounts?.get(s.schemeCode) ?: 0) >= minPoints) &&
-                (filter.sebiGroup == null || s.sebiGroup == filter.sebiGroup) &&
-                (filter.category == "All" || s.shortCategory == filter.category) &&
+                    s.optionType.trim().equals("Growth", ignoreCase = true)) &&
+                (minPoints == null || (navCounts[s.schemeCode] ?: 0) >= minPoints) &&
+                (matchedCategories == null || s.category in matchedCategories) &&
                 (filter.amc == "All" || s.amc == filter.amc)
         }
-        val ranked = com.pankajanand.historicalmf.domain.FuzzySearch.filterAndRank(prefiltered, filter.query, filter.sort)
+        val ranked = com.pankajanand.historicalmf.domain.FuzzySearch.filterAndRank(
+            schemes = prefiltered,
+            rawQuery = filter.query,
+            sort = filter.sort,
+            navCounts = navCounts,
+            sortByHistoryDesc = filter.sortByNavPointsDesc
+        )
         cachedFilterKey = key
         cachedFuzzyResults = ranked
         return ranked

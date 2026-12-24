@@ -535,6 +535,42 @@ class PortfolioMathTest {
     }
 
     @Test
+    fun dividendBeforeAnyBuyIsIgnoredInReplay() {
+        val transactions = listOf(
+            tx(1, TxType.DIVIDEND, "2025-01-01", amount = 500.0, nav = 0.0, units = 0.0),
+            tx(2, TxType.BUY, "2025-02-01", amount = 10_000.0, nav = 100.0, units = 100.0),
+            tx(3, TxType.DIVIDEND, "2025-03-01", amount = 200.0, nav = 0.0, units = 0.0)
+        )
+
+        val performance = PortfolioMath.computeSchemePerformance(transactions)
+
+        assertEquals(100.0, performance.unitsHeld, 1e-9)
+        assertEquals(200.0, performance.dividendIncome, 1e-9)
+        assertEquals(
+            listOf(
+                CashFlow(LocalDate.parse("2025-02-01"), -10_000.0),
+                CashFlow(LocalDate.parse("2025-03-01"), 200.0)
+            ),
+            performance.cashFlows
+        )
+    }
+
+    @Test
+    fun dividendAfterFullRedemptionStillCountsWhenBuyWasRecordedEarlier() {
+        val transactions = listOf(
+            tx(1, TxType.BUY, "2025-01-01", amount = 10_000.0, nav = 100.0, units = 100.0),
+            tx(2, TxType.SELL, "2025-02-01", amount = 12_000.0, nav = 120.0, units = 100.0),
+            tx(3, TxType.DIVIDEND, "2025-03-01", amount = 300.0, nav = 0.0, units = 0.0)
+        )
+
+        val performance = PortfolioMath.computeSchemePerformance(transactions)
+
+        assertEquals(0.0, performance.unitsHeld, 1e-9)
+        assertEquals(300.0, performance.dividendIncome, 1e-9)
+        assertEquals(CashFlow(LocalDate.parse("2025-03-01"), 300.0), performance.cashFlows.last())
+    }
+
+    @Test
     fun latestTradeNavIgnoresTrailingDividendAndBonusRows() {
         val transactions = listOf(
             tx(1, TxType.BUY, "2025-01-01", amount = 10_000.0, nav = 100.0, units = 100.0),

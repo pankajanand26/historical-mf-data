@@ -28,15 +28,15 @@ internal fun buildNavHistoryJoinSql(filter: SchemeFilter): String {
  */
 internal fun buildSchemeOrderSql(filter: SchemeFilter): String {
     if (filter.sortByNavPointsDesc) {
-        return "COALESCE(nc.cnt, 0) DESC, s.scheme_name ASC"
+        return "COALESCE(nc.cnt, 0) DESC, s.scheme_name ASC, s.scheme_code ASC"
     }
     return when (filter.sort) {
-        SortOption.NAME_ASC -> "s.scheme_name ASC"
-        SortOption.NAV_DESC -> "COALESCE(s.latest_nav, 0) DESC"
+        SortOption.NAME_ASC -> "s.scheme_name ASC, s.scheme_code ASC"
+        SortOption.NAV_DESC -> "COALESCE(s.latest_nav, 0) DESC, s.scheme_code ASC"
         SortOption.DAY_CHANGE_DESC ->
-            "CASE WHEN s.prev_nav IS NOT NULL AND s.prev_nav > 0 AND s.latest_nav IS NOT NULL THEN ((s.latest_nav - s.prev_nav) / s.prev_nav) ELSE -999 END DESC"
+            "CASE WHEN s.prev_nav IS NOT NULL AND s.prev_nav > 0 AND s.latest_nav IS NOT NULL THEN ((s.latest_nav - s.prev_nav) / s.prev_nav) ELSE -999 END DESC, s.scheme_code ASC"
         SortOption.DAY_CHANGE_ASC ->
-            "CASE WHEN s.prev_nav IS NOT NULL AND s.prev_nav > 0 AND s.latest_nav IS NOT NULL THEN ((s.latest_nav - s.prev_nav) / s.prev_nav) ELSE 999 END ASC"
+            "CASE WHEN s.prev_nav IS NOT NULL AND s.prev_nav > 0 AND s.latest_nav IS NOT NULL THEN ((s.latest_nav - s.prev_nav) / s.prev_nav) ELSE 999 END ASC, s.scheme_code ASC"
         SortOption.CODE_ASC -> "s.scheme_code ASC"
     }
 }

@@ -93,5 +93,11 @@ class AmfiCsvParserTest {
         assertEquals("Growth", AmfiCsvParser.classifyOption("", "HDFC Flexi Cap Fund - Direct Plan - Growth Option"))
         assertEquals("IDCW", AmfiCsvParser.classifyOption("", "HDFC Flexi Cap Fund - Direct Plan - IDCW"))
         assertEquals("Other", AmfiCsvParser.classifyOption("", "Plain Fund"))
+        // Legacy full-name rows (no Option column, e.g. NAVAll.txt): the trailing option
+        // segment wins over generic fund-name tokens such as "Dividend Yield"/"Growth".
+        assertEquals("Growth", AmfiCsvParser.classifyOption("", "HDFC Dividend Yield Fund - Regular Plan - Growth Option"))
+        assertEquals("IDCW", AmfiCsvParser.classifyOption("", "HDFC Dividend Yield Fund - Regular Plan - IDCW Option"))
+        assertEquals("Bonus", AmfiCsvParser.classifyOption("", "Nippon India Growth Mid Cap Fund - Direct Plan - Bonus Option"))
+        assertEquals("IDCW", AmfiCsvParser.classifyOption("", "Some Fund - Direct Plan - Income Distribution cum Capital Withdrawal"))
     }
 }

@@ -106,6 +106,40 @@ class ReturnBasisTest {
         assertAllComparisonMetricsNull(both)
     }
 
+    @Test
+    fun holdingKnownNonGrowthRequiresSchemeMetadata() {
+        fun holding(optionType: String, dividend: Double = 0.0, bonus: Double = 0.0) =
+            com.pankajanand.historicalmf.domain.HoldingSummary(
+                schemeCode = 1,
+                schemeName = "Test Fund",
+                amc = "AMC",
+                category = "Cat",
+                unitsHeld = 10.0,
+                avgBuyNav = 100.0,
+                latestNav = 110.0,
+                prevNav = 109.0,
+                latestDate = "2025-01-01",
+                investedValue = 1_000.0,
+                currentValue = 1_100.0,
+                unrealizedPnl = 100.0,
+                unrealizedPnlPercent = 10.0,
+                realizedPnl = 0.0,
+                dayChangeValue = 10.0,
+                xirrPercent = 10.0,
+                optionType = optionType,
+                dividendIncome = dividend,
+                bonusUnits = bonus
+            )
+
+        assertEquals(false, holding("").isKnownNonGrowth)
+        assertEquals(false, holding("Growth").isKnownNonGrowth)
+        assertEquals(true, holding("IDCW").isKnownNonGrowth)
+        assertEquals(true, holding("Bonus").isKnownNonGrowth)
+        assertEquals(false, holding("IDCW").hasRecordedDistributions)
+        assertEquals(true, holding("IDCW", dividend = 50.0).hasRecordedDistributions)
+        assertEquals(true, holding("Bonus", bonus = 5.0).hasRecordedDistributions)
+    }
+
     private fun assertAllComparisonMetricsNull(
         comparison: com.pankajanand.historicalmf.domain.DirectRegularComparison
     ) {
