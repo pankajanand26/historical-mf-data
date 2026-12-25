@@ -1270,23 +1270,44 @@ private fun FreefincalCaptureCard(
                             Text(captureResult.fundUlcerIndex?.let { String.format("%.2f", it) } ?: "—", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                             Text(captureResult.benchUlcerIndex?.let { String.format("%.2f", it) } ?: "—", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                         }
-                        ulcerScoreResult?.let { us ->
+                        if (ulcerScoreResult != null) {
                             Row(Modifier.fillMaxWidth()) {
                                 Text("90d Ulcer Score", Modifier.weight(1.4f), style = MaterialTheme.typography.bodySmall)
                                 Text(
-                                    String.format("%.1f%%", us.ulcerScorePct),
+                                    formatUlcerScoreWithPeriods(ulcerScoreResult),
                                     Modifier.weight(1f),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (us.ulcerScorePct >= 60.0) gainColor() else MaterialTheme.colorScheme.onSurface
+                                    color = if (ulcerScoreResult.ulcerScorePct >= 60.0) gainColor() else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    String.format("%.2f vs %.2f", us.fundAvgUlcer90d, us.benchAvgUlcer90d),
+                                    String.format("%.2f vs %.2f", ulcerScoreResult.fundAvgUlcer90d, ulcerScoreResult.benchAvgUlcer90d),
                                     Modifier.weight(1f),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        } else {
+                            Row(Modifier.fillMaxWidth()) {
+                                Text("90d Ulcer Score", Modifier.weight(1.4f), style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    formatUlcerScoreWithPeriods(null),
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    ULCER_SCORE_UNAVAILABLE_LABEL,
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                ULCER_SCORE_UNAVAILABLE_NOTE,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

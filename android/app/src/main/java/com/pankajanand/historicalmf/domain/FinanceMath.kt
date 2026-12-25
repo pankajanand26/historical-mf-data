@@ -333,8 +333,19 @@ object FinanceMath {
         val benchEndDate: LocalDate
     )
 
+    /**
+     * Positive NAVs sorted by date, keeping the last NAV for duplicate dates (matching
+     * month-end NAV selection used by alignment and chart tooltips).
+     */
+    private fun cleanPositiveNavByDate(raw: List<NavPoint>): List<NavPoint> =
+        raw.filter { it.nav > 0.0 }
+            .sortedBy { it.date }
+            .associateBy { it.date }
+            .values
+            .toList()
+
     private fun lastNavByYearMonth(raw: List<NavPoint>): Map<YearMonth, NavPoint> =
-        raw.filter { it.nav > 0.0 }.sortedBy { it.date }
+        cleanPositiveNavByDate(raw)
             .groupBy { YearMonth.from(it.date) }
             .mapValues { it.value.last() }
 
@@ -558,13 +569,16 @@ object FinanceMath {
         periodMonths: Long? = null,
         lookbackDays: Long = 90L
     ): FreefincalUlcerScoreResult? {
-        fun rolling90dByMonthEnd(raw: List<NavPoint>): Map<LocalDate, Double> {
-            val pts = raw.filter { it.nav > 0.0 }.sortedBy { it.date }.distinctBy { it.date }
+        fun rollingUlcerByMonthEnd(raw: List<NavPoint>): Map<LocalDate, Double> {
+            val pts = cleanPositiveNavByDate(raw)
             if (pts.size < 3) return emptyMap()
-            val lastByMonth = LinkedHashMap<YearMonth, Pair<LocalDate, Double>>()
+            val out = LinkedHashMap<LocalDate, Double>()
             var left = 0
             for (right in pts.indices) {
                 val endDate = pts[right].date
+                val nextDate = pts.getOrNull(right + 1)?.date
+                // Sample only each month's last available date (month-end).
+                if (nextDate != null && YearMonth.from(nextDate) == YearMonth.from(endDate)) continue
                 val cutoff = endDate.minusDays(lookbackDays)
                 while (left < right && pts[left].date.isBefore(cutoff)) left++
                 if (right - left < 1) continue
@@ -579,10 +593,10 @@ object FinanceMath {
                     count++
                 }
                 if (count >= 2) {
-                    lastByMonth[YearMonth.from(endDate)] = endDate to sqrt(sumSq / count.toDouble())
+                    out[endDate] = sqrt(sumSq / count.toDouble())
                 }
             }
-            return lastByMonth.values.associate { it.first to it.second }
+            return out
         }
 
         val fMonthEnd = lastNavByYearMonth(fundHistory)
@@ -599,8 +613,8 @@ object FinanceMath {
             .filter { fMonthEnd.getValue(it).date == bMonthEnd.getValue(it).date }
             .map { fMonthEnd.getValue(it).date }
             .toSet()
-        val fMap = rolling90dByMonthEnd(fundHistory)
-        val bMap = rolling90dByMonthEnd(benchmarkHistory)
+        val fMap = rollingUlcerByMonthEnd(fundHistory)
+        val bMap = rollingUlcerByMonthEnd(benchmarkHistory)
         val filteredDates = fMap.keys.intersect(bMap.keys)
             .intersect(commonMonthEndDates)
             .filter { YearMonth.from(it) in requestedSet }

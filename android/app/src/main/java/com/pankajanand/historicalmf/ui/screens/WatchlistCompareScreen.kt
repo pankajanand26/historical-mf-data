@@ -912,7 +912,7 @@ private fun FreefincalCaptureCompareCard(
                         labelW,
                         colW
                     )
-                    CompareRow("90d Ulcer Score", results.map { it.ulcerScore?.ulcerScorePct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
+                    CompareRow("90d Ulcer Score", results.map { formatUlcerScoreWithPeriods(it.ulcerScore) }, labelW, colW)
                     CompareRow("Up / Down Mo", results.map { it.capture?.let { c -> "${c.upMonths} / ${c.downMonths}" } ?: "—" }, labelW, colW)
                     ComparePctRow("Fund Up CAGR", results.map { it.capture?.fundUpsideCagrPct }, labelW, colW)
                     ComparePctRow("Bench Up CAGR", results.map { it.capture?.benchUpsideCagrPct }, labelW, colW)
@@ -930,7 +930,7 @@ private fun FreefincalCaptureCompareCard(
             }
 
             Text(
-                "Exact freefincal monthly CAGR methodology: consecutive aligned months; Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100, DCR = Fund/Bench × 100, Capture Ratio = UCR/DCR (N/M when DCR ≤ 0). Index-fund NAVs proxy for TRI (AMFI data only).",
+                "Exact freefincal monthly CAGR methodology: consecutive aligned months; Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100, DCR = Fund/Bench × 100, Capture Ratio = UCR/DCR (N/M when DCR ≤ 0). Index-fund NAVs proxy for TRI (AMFI data only). 90d Ulcer Score = % of comparable stress periods (zero-drawdown ties excluded) where fund's rolling 90-day Ulcer Index < benchmark's; parentheses show the comparable period count; — = unavailable (no comparable stress periods or <3 aligned month-ends).",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -1739,6 +1739,51 @@ class FinanceMathTest {
     }
 
     @Test
+    fun freefincalUlcerScoreDedupsDuplicateDatesLikeMonthEndNav() {
+        val dates = listOf(
+            LocalDate.of(2024, 1, 31),
+            LocalDate.of(2024, 2, 29),
+            LocalDate.of(2024, 3, 31),
+            LocalDate.of(2024, 4, 30),
+            LocalDate.of(2024, 5, 31),
+            LocalDate.of(2024, 5, 31)
+        )
+        // Duplicate month-end date: the last entry (crash to 50) must win consistently,
+        // matching lastNavByYearMonth's last-wins policy.
+        val fundNavs = listOf(100.0, 102.0, 104.0, 106.0, 200.0, 50.0)
+        val benchNavs = listOf(100.0, 101.0, 102.0, 103.0, 104.0, 105.0)
+        val fund = dates.zip(fundNavs) { date, nav -> NavPoint(date, nav) }
+        val bench = dates.zip(benchNavs) { date, nav -> NavPoint(date, nav) }
+
+        val score = FinanceMath.calculateFreefincalUlcerScore(fund, bench)
+
+        assertNotNull(score)
+        assertEquals(1, score!!.totalPeriods)
+        assertEquals(0.0, score.ulcerScorePct, 1e-4)
+        assertTrue(score.fundAvgUlcer90d > 0.0)
+        assertEquals(0.0, score.benchAvgUlcer90d, 1e-6)
+    }
+
+    @Test
+    fun freefincalUlcerScoreUsesMonthEndsForDailySeries() {
+        val dates = generateSequence(LocalDate.of(2024, 1, 1)) { it.plusDays(1) }
+            .takeWhile { !it.isAfter(LocalDate.of(2024, 3, 31)) }
+            .toList()
+        val fund = dates.mapIndexed { i, d -> NavPoint(d, 100.0 + i * 0.1) }
+        val dropDate = LocalDate.of(2024, 1, 16)
+        val bench = dates.map { d -> NavPoint(d, if (d.isBefore(dropDate)) 100.0 else 80.0) }
+
+        val score = FinanceMath.calculateFreefincalUlcerScore(fund, bench)
+
+        assertNotNull(score)
+        // Jan 31, Feb 29, Mar 31 are the three aligned month-end dates.
+        assertEquals(3, score!!.totalPeriods)
+        assertEquals(100.0, score.ulcerScorePct, 1e-4)
+        assertEquals(0.0, score.fundAvgUlcer90d, 1e-6)
+        assertTrue(score.benchAvgUlcer90d > 0.0)
+    }
+
+    @Test
     fun categoryAverageOverlayAlignsToMonthEndsWithoutLookAheadBase() {
         // Target starts 2024-01-31; the peer's January NAV is a day earlier (last trading day).
         // A ±45-day base search skips that point and looks ahead to the February NAV.
