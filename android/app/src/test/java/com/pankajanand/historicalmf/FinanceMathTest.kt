@@ -1677,12 +1677,12 @@ class FinanceMathTest {
             LocalDate.of(2024, 5, 31),
             LocalDate.of(2024, 6, 30)
         )
-        // Benchmark's February month-end is one day earlier, so February must not pair.
+        // Benchmark's April month-end is one day earlier (interior month), so April must not pair.
         val benchDates = listOf(
             LocalDate.of(2024, 1, 31),
-            LocalDate.of(2024, 2, 28),
+            LocalDate.of(2024, 2, 29),
             LocalDate.of(2024, 3, 31),
-            LocalDate.of(2024, 4, 30),
+            LocalDate.of(2024, 4, 29),
             LocalDate.of(2024, 5, 31),
             LocalDate.of(2024, 6, 30)
         )
@@ -1694,10 +1694,11 @@ class FinanceMathTest {
         val score = FinanceMath.calculateFreefincalUlcerScore(fund, bench)
 
         assertNotNull(score)
-        // Aligned dates: Mar 31 and Apr 30 have benchmark stress; May/Jun are zero ties.
+        // Aligned dates: Feb 29 and Mar 31 have benchmark stress; Apr is unpaired;
+        // May/Jun are zero ties.
         assertEquals(2, score!!.totalPeriods)
         assertEquals(100.0, score.ulcerScorePct, 1e-4)
-        val expectedBenchAvg = (kotlin.math.sqrt(100.0 / 3.0) + kotlin.math.sqrt(100.0 / 4.0)) / 2.0
+        val expectedBenchAvg = (kotlin.math.sqrt(50.0) + kotlin.math.sqrt(100.0 / 3.0)) / 2.0
         assertEquals(expectedBenchAvg, score.benchAvgUlcer90d, 1e-4)
     }
 
@@ -1735,7 +1736,8 @@ class FinanceMathTest {
         assertEquals(3, score!!.totalPeriods)
         assertEquals(100.0, score.ulcerScorePct, 1e-4)
         assertEquals(0.0, score.fundAvgUlcer90d, 1e-6)
-        assertTrue(score.benchAvgUlcer90d > 0.0)
+        val expectedBenchAvg = (5.0 + kotlin.math.sqrt(325.0 / 3.0) + kotlin.math.sqrt(12500.0 / 243.0)) / 3.0
+        assertEquals(expectedBenchAvg, score.benchAvgUlcer90d, 1e-4)
     }
 
     @Test
@@ -1780,7 +1782,125 @@ class FinanceMathTest {
         assertEquals(3, score!!.totalPeriods)
         assertEquals(100.0, score.ulcerScorePct, 1e-4)
         assertEquals(0.0, score.fundAvgUlcer90d, 1e-6)
-        assertTrue(score.benchAvgUlcer90d > 0.0)
+        val expectedBenchAvg = (
+            kotlin.math.sqrt(6400.0 / 31.0) +
+                kotlin.math.sqrt(300.0) +
+                kotlin.math.sqrt(30400.0 / 91.0)
+            ) / 3.0
+        assertEquals(expectedBenchAvg, score.benchAvgUlcer90d, 1e-4)
+    }
+
+    @Test
+    fun freefincalUlcerScoreReturnsNullWhenLastMonthEndDatesDiffer() {
+        val fundDates = listOf(
+            LocalDate.of(2024, 1, 31),
+            LocalDate.of(2024, 2, 29),
+            LocalDate.of(2024, 3, 31),
+            LocalDate.of(2024, 4, 30),
+            LocalDate.of(2024, 5, 31),
+            LocalDate.of(2024, 6, 30)
+        )
+        // Benchmark's last month-end (June) is a day earlier: pairing would end a month stale.
+        val benchDates = fundDates.dropLast(1) + LocalDate.of(2024, 6, 29)
+        val fund = fundDates.mapIndexed { i, d -> NavPoint(d, 100.0 + i * 2.0) }
+        val bench = benchDates.mapIndexed { i, d -> NavPoint(d, listOf(100.0, 100.0, 100.0, 90.0, 85.0, 80.0)[i]) }
+
+        val score = FinanceMath.calculateFreefincalUlcerScore(fund, bench)
+
+        assertNull(score)
+    }
+
+    @Test
+    fun freefincalUlcerScoreReturnsNullWhenFirstReturnMonthEndDatesDiffer() {
+        val fundDates = listOf(
+            LocalDate.of(2024, 1, 31),
+            LocalDate.of(2024, 2, 29),
+            LocalDate.of(2024, 3, 31),
+            LocalDate.of(2024, 4, 30),
+            LocalDate.of(2024, 5, 31),
+            LocalDate.of(2024, 6, 30)
+        )
+        // 3M request: window is Mar..Jun, first return month is Apr; benchmark Apr ends a day early.
+        val benchDates = listOf(
+            LocalDate.of(2024, 1, 31),
+            LocalDate.of(2024, 2, 29),
+            LocalDate.of(2024, 3, 31),
+            LocalDate.of(2024, 4, 29),
+            LocalDate.of(2024, 5, 31),
+            LocalDate.of(2024, 6, 30)
+        )
+        val fund = fundDates.mapIndexed { i, d -> NavPoint(d, 100.0 + i * 2.0) }
+        val bench = benchDates.mapIndexed { i, d -> NavPoint(d, listOf(100.0, 100.0, 100.0, 90.0, 85.0, 80.0)[i]) }
+
+        val score = FinanceMath.calculateFreefincalUlcerScore(
+            fund,
+            bench,
+            periodMonths = 3
+        )
+
+        assertNull(score)
+    }
+
+    @Test
+    fun freefincalUlcerScoreReturnsNullWhenInteriorOffsetsDropBelowThreeSamples() {
+        val fundDates = listOf(
+            LocalDate.of(2024, 1, 31),
+            LocalDate.of(2024, 2, 29),
+            LocalDate.of(2024, 3, 31),
+            LocalDate.of(2024, 4, 30),
+            LocalDate.of(2024, 5, 31),
+            LocalDate.of(2024, 6, 30)
+        )
+        val benchDates = listOf(
+            LocalDate.of(2024, 1, 31),
+            LocalDate.of(2024, 2, 28),
+            LocalDate.of(2024, 3, 30),
+            LocalDate.of(2024, 4, 29),
+            LocalDate.of(2024, 5, 31),
+            LocalDate.of(2024, 6, 30)
+        )
+        val fund = fundDates.mapIndexed { i, d -> NavPoint(d, 100.0 + i * 2.0) }
+        val bench = benchDates.mapIndexed { i, d -> NavPoint(d, listOf(100.0, 100.0, 100.0, 90.0, 85.0, 80.0)[i]) }
+
+        val score = FinanceMath.calculateFreefincalUlcerScore(fund, bench)
+
+        assertNull(score)
+    }
+
+    @Test
+    fun freefincalUlcerScoreHonoursLookbackDaysAndUnsortedInput() {
+        val start = LocalDate.of(2024, 1, 31)
+        val fundNavs = (0..5).map { 100.0 + it * 2.0 }
+        val benchNavs = listOf(100.0, 80.0, 100.0, 80.0, 100.0, 80.0)
+        val fund = (0..5).map { m -> NavPoint(start.plusMonths(m.toLong()), fundNavs[m]) }
+        val bench = (0..5).map { m -> NavPoint(start.plusMonths(m.toLong()), benchNavs[m]) }
+
+        val score90 = FinanceMath.calculateFreefincalUlcerScore(fund.reversed(), bench.reversed())
+        val score45 = FinanceMath.calculateFreefincalUlcerScore(fund, bench, lookbackDays = 45L)
+
+        assertNotNull(score90)
+        assertEquals(5, score90!!.totalPeriods)
+        assertEquals(100.0, score90.ulcerScorePct, 1e-4)
+        assertNotNull(score45)
+        assertEquals(3, score45!!.totalPeriods)
+        assertEquals(100.0, score45.ulcerScorePct, 1e-4)
+    }
+
+    @Test
+    fun drawdownSeriesKeepsLastNavForDuplicateDates() {
+        val points = listOf(
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 150.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 90.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 90.0)
+        )
+
+        val dd = FinanceMath.calculateDrawdownSeries(points)
+
+        assertEquals(3, dd.size)
+        // Last duplicate wins: peak stays 100, so Feb is -10% (not -40% from a first-wins 150).
+        assertEquals(-10.0, dd[1].drawdownPercent, 1e-6)
+        assertEquals(-10.0, dd[2].drawdownPercent, 1e-6)
     }
 
     @Test

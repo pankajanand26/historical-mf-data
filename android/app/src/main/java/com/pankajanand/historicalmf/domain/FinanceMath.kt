@@ -559,8 +559,10 @@ object FinanceMath {
      * where fund UI < benchmark UI.
      *
      * All-zero-drawdown ties are skipped because there is no stress to compare. Returns null
-     * when the requested window is not covered, fewer than three aligned months exist, or no
-     * comparable stress periods remain. Reported averages use the same comparable period count
+     * when the requested window is not covered, fewer than three aligned months exist, the
+     * first return month or last requested month has no paired month-end date (so the score
+     * never silently shrinks or goes stale under the requested period label), or no comparable
+     * stress periods remain. Reported averages use the same comparable period count
      * as [FreefincalUlcerScoreResult.totalPeriods].
      */
     fun calculateFreefincalUlcerScore(
@@ -607,8 +609,9 @@ object FinanceMath {
         val requestedSet = requestedRawMonths.toSet()
         // A common month-end date means both series' last NAV for that month falls on the same
         // day. Period coverage is checked on YearMonths above (matching capture); mismatched
-        // month-end dates inside the window are simply not paired, rather than nulling the
-        // whole requested period when the offset falls in the cutoff or last month.
+        // interior month-end dates inside the window are simply not paired. The first return
+        // month and the last requested month must pair (see guard below), otherwise the score
+        // would silently shrink or end a month stale under the requested period label.
         val commonMonthEndDates = rawCommonMonths
             .filter { fMonthEnd.getValue(it).date == bMonthEnd.getValue(it).date }
             .map { fMonthEnd.getValue(it).date }
@@ -620,6 +623,9 @@ object FinanceMath {
             .filter { YearMonth.from(it) in requestedSet }
             .sorted()
         if (filteredDates.size < 3) return null
+        val filteredMonths = filteredDates.map { YearMonth.from(it) }.toSet()
+        val firstReturnMonth = requestedRawMonths.getOrNull(1) ?: return null
+        if (firstReturnMonth !in filteredMonths || requestedRawMonths.last() !in filteredMonths) return null
 
         var beatCount = 0
         var comparableCount = 0
@@ -664,10 +670,9 @@ object FinanceMath {
         rawPoints: List<NavPoint>,
         baselinePeak: Double? = null
     ): List<DrawdownPoint> {
-        val points = rawPoints
-            .filter { it.nav > 0.0 }
-            .sortedBy { it.date }
-            .distinctBy { it.date }
+        // Last NAV per duplicate date wins, matching month-end alignment and chart tooltips,
+        // so the plain Ulcer Index cannot disagree with the rolling 90d Ulcer Score on duplicates.
+        val points = cleanPositiveNavByDate(rawPoints)
         if (points.isEmpty()) return emptyList()
         var peak = maxOf(baselinePeak ?: 0.0, points.first().nav)
         return points.map { p ->

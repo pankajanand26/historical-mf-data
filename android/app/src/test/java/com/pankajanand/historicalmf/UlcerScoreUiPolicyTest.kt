@@ -3,6 +3,7 @@ package com.pankajanand.historicalmf
 import com.pankajanand.historicalmf.domain.FreefincalUlcerScoreResult
 import com.pankajanand.historicalmf.ui.screens.ULCER_SCORE_UNAVAILABLE_LABEL
 import com.pankajanand.historicalmf.ui.screens.ULCER_SCORE_UNAVAILABLE_NOTE
+import com.pankajanand.historicalmf.ui.screens.ULCER_SCORE_PERIODS_LEGEND
 import com.pankajanand.historicalmf.ui.screens.formatUlcerScoreWithPeriods
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -26,8 +27,12 @@ class UlcerScoreUiPolicyTest {
         assertEquals("—", formatUlcerScoreWithPeriods(null))
         assertEquals("Unavailable", ULCER_SCORE_UNAVAILABLE_LABEL)
         assertEquals(
-            "90d Ulcer Score needs ≥3 common month-end dates and at least one comparable stress period (all-zero-drawdown ties are excluded).",
+            "90d Ulcer Score needs ≥3 sampled common month-end dates (at least two NAVs in each rolling window) and at least one comparable stress period (all-zero-drawdown ties are excluded).",
             ULCER_SCORE_UNAVAILABLE_NOTE
+        )
+        assertEquals(
+            "Np = comparable stress periods (zero-drawdown ties excluded).",
+            ULCER_SCORE_PERIODS_LEGEND
         )
     }
 }
