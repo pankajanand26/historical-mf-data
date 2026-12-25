@@ -2245,4 +2245,317 @@ class FinanceMathTest {
         assertEquals("Cat Avg (2 peers)", FinanceMath.formatCategoryOverlayLabel(2))
         assertEquals("Cat Avg (12 peers)", FinanceMath.formatCategoryOverlayLabel(12))
     }
+
+    @Test
+    fun calendarReturnsFlagFirstYearStartingMidJanuaryAsPartial() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 15), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 102.0),
+            NavPoint(LocalDate.of(2024, 12, 31), 120.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        assertTrue(row.isPartialYear)
+    }
+
+    @Test
+    fun calendarReturnsFlagYearEndingMidDecemberAsPartial() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2023, 12, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 105.0),
+            NavPoint(LocalDate.of(2024, 12, 15), 120.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        assertTrue(row.isPartialYear)
+    }
+
+    @Test
+    fun calendarYearReturnRejectsStaleBaselineAcrossMissingYear() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2020, 12, 31), 100.0),
+            NavPoint(LocalDate.of(2022, 1, 3), 110.0),
+            NavPoint(LocalDate.of(2022, 12, 31), 121.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2022 }
+        // Falls back to the Jan 3 NAV (not the stale 2020 baseline); Jan 3 is within
+        // boundary grace of Jan 1, so the year itself is not partial.
+        assertEquals(10.0, row.yearReturnPercent!!, 1e-6)
+        assertTrue(!row.isPartialYear)
+    }
+
+    @Test
+    fun calendarMonthlyReturnIsNullAcrossMissingMonth() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2023, 12, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 105.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 110.0),
+            NavPoint(LocalDate.of(2024, 4, 30), 121.0),
+            NavPoint(LocalDate.of(2024, 12, 31), 133.1)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        val cells = row.months.associateBy { it.month }
+        assertEquals(5.0, cells.getValue(1).returnPercent!!, 1e-6)
+        assertNull(cells.getValue(2).returnPercent)
+        assertNull(cells.getValue(3).returnPercent)
+        assertTrue(cells.getValue(3).isGapSpanning)
+        assertEquals(10.0, cells.getValue(4).returnPercent!!, 1e-6)
+    }
+
+    @Test
+    fun calendarFirstAvailablePartialMonthIsFlagged() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 15), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 105.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        val cells = row.months.associateBy { it.month }
+        val jan = cells.getValue(1)
+        assertEquals(5.0, jan.returnPercent!!, 1e-6)
+        assertTrue(jan.isPartialMonth)
+        val feb = cells.getValue(2)
+        assertEquals(4.761904, feb.returnPercent!!, 1e-5)
+        assertTrue(!feb.isPartialMonth)
+    }
+
+    @Test
+    fun calendarFullBoundaryMonthAndYearAreNotPartial() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2023, 12, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 1), 101.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 105.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 12, 31), 120.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        assertTrue(!row.isPartialYear)
+        assertEquals(20.0, row.yearReturnPercent!!, 1e-6)
+        val jan = row.months.first { it.month == 1 }
+        assertTrue(!jan.isPartialMonth)
+        assertEquals(5.0, jan.returnPercent!!, 1e-6)
+    }
+
+    @Test
+    fun calendarFirstAvailableFullMonthIsNotPartial() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 105.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        val jan = row.months.first { it.month == 1 }
+        assertTrue(!jan.isPartialMonth)
+        assertEquals(5.0, jan.returnPercent!!, 1e-6)
+    }
+
+    @Test
+    fun calendarMonthlyGapAcrossYearBoundaryIsFlagged() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2023, 12, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        val cells = row.months.associateBy { it.month }
+        val feb = cells.getValue(2)
+        assertNull(feb.returnPercent)
+        assertTrue(feb.isGapSpanning)
+        val mar = cells.getValue(3)
+        assertEquals(10.0, mar.returnPercent!!, 1e-6)
+        assertTrue(!mar.isGapSpanning)
+    }
+
+    @Test
+    fun calendarFirstYearWithExactBoundaryDatesIsFull() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 105.0),
+            NavPoint(LocalDate.of(2024, 12, 31), 120.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        assertTrue(!row.isPartialYear)
+        assertEquals(20.0, row.yearReturnPercent!!, 1e-6)
+        val jan = row.months.first { it.month == 1 }
+        assertTrue(!jan.isPartialMonth)
+        assertEquals(5.0, jan.returnPercent!!, 1e-6)
+    }
+
+    @Test
+    fun calendarStaleBaselineFallsBackToJan1NavForFullYear() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2020, 12, 31), 100.0),
+            NavPoint(LocalDate.of(2022, 1, 1), 110.0),
+            NavPoint(LocalDate.of(2022, 12, 31), 121.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2022 }
+        assertTrue(!row.isPartialYear)
+        assertEquals(10.0, row.yearReturnPercent!!, 1e-6)
+    }
+
+    @Test
+    fun calendarFirstAvailableMonthEndingBeforeMonthEndIsPartial() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 15), 105.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        assertTrue(row.isPartialYear)
+        val jan = row.months.first { it.month == 1 }
+        assertEquals(5.0, jan.returnPercent!!, 1e-6)
+        assertTrue(jan.isPartialMonth)
+        assertTrue(!jan.isGapSpanning)
+    }
+
+    @Test
+    fun calendarFirstAvailableMonthWithSinglePointHasNoReturn() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 15), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 15), 110.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        val cells = row.months.associateBy { it.month }
+        val jan = cells.getValue(1)
+        assertNull(jan.returnPercent)
+        assertTrue(jan.isPartialMonth)
+        assertTrue(!jan.isGapSpanning)
+        val feb = cells.getValue(2)
+        assertEquals(10.0, feb.returnPercent!!, 1e-6)
+        assertTrue(!feb.isGapSpanning)
+    }
+
+    @Test
+    fun calendarReturnsUseLastDuplicateDateNav() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2023, 12, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 99.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 110.0),
+            NavPoint(LocalDate.of(2024, 12, 31), 132.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        assertEquals(32.0, row.yearReturnPercent!!, 1e-6)
+        val jan = row.months.first { it.month == 1 }
+        assertEquals(10.0, jan.returnPercent!!, 1e-6)
+    }
+
+    @Test
+    fun calendarMonthlySeedYearEndingDec1IsFullWhenJanuaryFollows() {
+        // Bundled seed cadence: one NAV on the 1st of each month. The December
+        // representative is Dec 1, followed by the next Jan 1 point.
+        val history = mutableListOf(NavPoint(LocalDate.of(2023, 12, 1), 100.0))
+        var nav = 100.0
+        for (m in 1..12) {
+            nav += 1.0
+            history += NavPoint(LocalDate.of(2024, m, 1), nav)
+        }
+        history += NavPoint(LocalDate.of(2025, 1, 1), nav + 1.0)
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        assertTrue(!row.isPartialYear)
+        // Dec 1 2023 (100) -> Dec 1 2024 (112)
+        assertEquals(12.0, row.yearReturnPercent!!, 1e-6)
+    }
+
+    @Test
+    fun calendarTradingDayYearEndingDec29IsFull() {
+        val withJanuary = listOf(
+            NavPoint(LocalDate.of(2022, 12, 30), 100.0),
+            NavPoint(LocalDate.of(2023, 1, 31), 105.0),
+            NavPoint(LocalDate.of(2023, 12, 29), 120.0),
+            NavPoint(LocalDate.of(2024, 1, 2), 121.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(withJanuary).single { it.year == 2023 }
+        assertTrue(!row.isPartialYear)
+        assertEquals(20.0, row.yearReturnPercent!!, 1e-6)
+
+        // Series ending on the last trading day, before any January point arrives.
+        val endingAtDec29 = withJanuary.dropLast(1)
+        val finalRow = FinanceMath.calculateCalendarAndMonthlyReturns(endingAtDec29).single { it.year == 2023 }
+        assertTrue(!finalRow.isPartialYear)
+    }
+
+    @Test
+    fun calendarFirstYearStartingJan2IsFull() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 2), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 105.0),
+            NavPoint(LocalDate.of(2024, 12, 31), 120.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        assertTrue(!row.isPartialYear)
+        assertEquals(20.0, row.yearReturnPercent!!, 1e-6)
+        val jan = row.months.first { it.month == 1 }
+        assertTrue(!jan.isPartialMonth)
+    }
+
+    @Test
+    fun calendarYearRejectsNovemberBaselineAsYearStart() {
+        // A Nov 17 baseline is 45 days before Jan 1 but is not a December
+        // month-end representative, so it must not cover the year start.
+        val history = listOf(
+            NavPoint(LocalDate.of(2023, 11, 17), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 105.0),
+            NavPoint(LocalDate.of(2024, 12, 31), 120.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        assertTrue(row.isPartialYear)
+        assertEquals(14.285714, row.yearReturnPercent!!, 1e-5)
+    }
+
+    @Test
+    fun calendarMonthlyReturnIsNullWhenRepresentativeSpanExceedsAMonth() {
+        // January has only a Jan 1 point; pairing it with Feb 29 spans ~2 months.
+        val history = listOf(
+            NavPoint(LocalDate.of(2023, 12, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 1), 101.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        val feb = row.months.first { it.month == 2 }
+        assertNull(feb.returnPercent)
+        assertTrue(feb.isGapSpanning)
+        val mar = row.months.first { it.month == 3 }
+        assertEquals(10.0, mar.returnPercent!!, 1e-6)
+        assertTrue(!mar.isGapSpanning)
+    }
+
+    @Test
+    fun calendarMonthlyReturnIsNullWhenRepresentativeSpanIsTooShort() {
+        // February has only a Feb 1 point, one day after Jan 31.
+        val history = listOf(
+            NavPoint(LocalDate.of(2023, 12, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 105.0),
+            NavPoint(LocalDate.of(2024, 2, 1), 106.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        val feb = row.months.first { it.month == 2 }
+        assertNull(feb.returnPercent)
+        assertTrue(feb.isGapSpanning)
+    }
+
+    @Test
+    fun calendarFirstAvailableLeapFebruaryEndingFeb28IsNotPartial() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 2, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 28), 105.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 115.5)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2024 }
+        val feb = row.months.first { it.month == 2 }
+        assertEquals(5.0, feb.returnPercent!!, 1e-6)
+        assertTrue(!feb.isPartialMonth)
+    }
+
+    @Test
+    fun calendarYearWithOnlyDecemberDataIsPartial() {
+        // Previous December baseline and a Dec 29 end date satisfy both boundaries,
+        // but the year has no observation before December, so coverage is partial.
+        val history = listOf(
+            NavPoint(LocalDate.of(2022, 12, 31), 100.0),
+            NavPoint(LocalDate.of(2023, 12, 29), 120.0),
+            NavPoint(LocalDate.of(2024, 1, 2), 121.0)
+        )
+        val row = FinanceMath.calculateCalendarAndMonthlyReturns(history).single { it.year == 2023 }
+        assertTrue(row.isPartialYear)
+        assertEquals(20.0, row.yearReturnPercent!!, 1e-6)
+    }
 }

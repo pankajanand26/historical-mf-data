@@ -27,6 +27,16 @@ object FinanceMath {
     // Period-return baselines must sit close to the calendar target: this tolerates monthly
     // seed cadence plus weekends/holidays, while rejecting multi-month NAV gaps as stale.
     private const val MAX_PERIOD_BASELINE_STALENESS_DAYS = 45L
+    // Weekend/holiday drift allowed at an exact calendar boundary (Jan 1 / Dec 31): a first
+    // NAV a few days after Jan 1, or a last NAV a few days before Dec 31, still covers the
+    // boundary. Mid-month starts/ends exceed this and stay partial.
+    private const val MAX_CALENDAR_BOUNDARY_DRIFT_DAYS = 7L
+    // Consecutive month representatives (last NAV of each month) must sit roughly one month
+    // apart. Below MIN the pair is a within-month fragment; above MAX it spans multiple
+    // months. Bounds carry margin around observed cadences (daily month-ends ~26-35 days;
+    // bundled seed spans 20-44 days) so a small cadence shift does not null legitimate cells.
+    private const val MIN_MONTHLY_REPRESENTATIVE_SPAN_DAYS = 18L
+    private const val MAX_MONTHLY_REPRESENTATIVE_SPAN_DAYS = 48L
 
     fun calculateAbsoluteReturn(startNav: Double, endNav: Double): Double? {
         if (startNav <= 0.0 || endNav < 0.0) return null
@@ -682,13 +692,31 @@ object FinanceMath {
 
     /**
      * Builds calendar-year return rows with a Jan..Dec monthly return matrix.
-     * Uses the previous year's final available NAV as the baseline for each year and each month.
+     *
+     * A year uses the previous year's December NAV as its baseline only when it sits within
+     * [MAX_PERIOD_BASELINE_STALENESS_DAYS] of Jan 1 (monthly seed years end Dec 1-3); otherwise
+     * it falls back to the year's first NAV. A year is partial unless it covers both boundaries
+     * allowing weekend/holiday drift ([MAX_CALENDAR_BOUNDARY_DRIFT_DAYS]): the start is covered
+     * by a usable December baseline or a first NAV within drift of Jan 1, and the end by a last
+     * NAV within drift of Dec 31 or a December representative followed by a January NAV within
+     * staleness tolerance (the monthly-seed cadence). A series stopping mid-December is partial,
+     * as is a year whose only observations fall in December (no current-year data before the
+     * year end).
+     *
+     * Monthly returns pair a month's last NAV with the immediately preceding calendar month's
+     * last NAV, and only when those representatives sit roughly one month apart
+     * ([MIN_MONTHLY_REPRESENTATIVE_SPAN_DAYS]..[MAX_MONTHLY_REPRESENTATIVE_SPAN_DAYS] days).
+     * Otherwise the return is null and the cell is flagged gap-spanning rather than attributing
+     * a multi-month (or few-day) move to one month. The first available month uses its own first
+     * NAV as baseline and is flagged partial unless it spans the full month (within drift).
      */
     fun calculateCalendarAndMonthlyReturns(rawPoints: List<NavPoint>): List<CalendarYearReturn> {
-        val points = rawPoints.filter { it.nav > 0.0 }.sortedBy { it.date }
+        val points = cleanPositiveNavByDate(rawPoints)
         if (points.size < 2) return emptyList()
 
         val byYear = points.groupBy { it.date.year }.toSortedMap()
+        val pointsByMonth = points.groupBy { YearMonth.from(it.date) }
+        val firstSeriesMonth = YearMonth.from(points.first().date)
         val years = byYear.keys.toList()
         val result = ArrayList<CalendarYearReturn>(years.size)
 
@@ -696,14 +724,37 @@ object FinanceMath {
             val yearPoints = byYear[year].orEmpty()
             if (yearPoints.isEmpty()) continue
 
+            val yearStart = LocalDate.of(year, 1, 1)
+            val yearEndBoundary = LocalDate.of(year, 12, 31)
             val prevYearEnd = points.lastOrNull { it.date.year < year }
-            val yearBase = prevYearEnd ?: yearPoints.first()
+            // Only a December representative can open the year: a November NAV close to Jan 1
+            // is not a month-end baseline and would stretch the "year" return past a full year.
+            val prevYearEndUsable = prevYearEnd != null &&
+                prevYearEnd.date.monthValue == 12 &&
+                ChronoUnit.DAYS.between(prevYearEnd.date, yearStart) <= MAX_PERIOD_BASELINE_STALENESS_DAYS
+            val yearBase = if (prevYearEndUsable) prevYearEnd!! else yearPoints.first()
             val yearEnd = yearPoints.last()
             val yearRet = if (yearEnd.date.isAfter(yearBase.date)) {
                 calculateAbsoluteReturn(yearBase.nav, yearEnd.nav)
             } else null
-            val isPartial = (prevYearEnd == null && yearPoints.first().date.monthValue > 1) ||
-                yearEnd.date.monthValue < 12
+            val startDriftDays = ChronoUnit.DAYS.between(yearStart, yearBase.date)
+            // yearBase precedes Jan 1 only in the usable-baseline case, where startDriftDays
+            // is negative and the first clause already covers the start; the 0..drift range
+            // therefore only ever applies to a fallback first NAV inside the year.
+            val coversYearStart = prevYearEndUsable ||
+                (startDriftDays in 0..MAX_CALENDAR_BOUNDARY_DRIFT_DAYS)
+            val nextYearFirst = points.firstOrNull { it.date.year > year }
+            val endDriftDays = ChronoUnit.DAYS.between(yearEnd.date, yearEndBoundary)
+            val coversYearEndByDrift = endDriftDays in 0..MAX_CALENDAR_BOUNDARY_DRIFT_DAYS
+            val coversYearEndByNextJanuary = yearEnd.date.monthValue == 12 &&
+                nextYearFirst != null &&
+                nextYearFirst.date.year == year + 1 &&
+                nextYearFirst.date.monthValue == 1 &&
+                ChronoUnit.DAYS.between(yearEnd.date, nextYearFirst.date) <= MAX_PERIOD_BASELINE_STALENESS_DAYS
+            val hasOnlyDecemberObservations = yearPoints.all { it.date.monthValue == 12 }
+            val isPartial = !coversYearStart ||
+                !(coversYearEndByDrift || coversYearEndByNextJanuary) ||
+                hasOnlyDecemberObservations
 
             val byMonth = yearPoints.groupBy { it.date.monthValue }
             val monthCells = (1..12).map { m ->
@@ -711,14 +762,33 @@ object FinanceMath {
                 if (mPoints.isNullOrEmpty()) {
                     MonthlyReturnCell(m, null)
                 } else {
+                    val month = YearMonth.of(year, m)
                     val mEnd = mPoints.last()
-                    val mPrev = points.lastOrNull {
-                        it.date.year < year || (it.date.year == year && it.date.monthValue < m)
-                    } ?: mPoints.first()
-                    val ret = if (mEnd.date.isAfter(mPrev.date)) {
+                    val isFirstSeriesMonth = month == firstSeriesMonth
+                    val prevMonthLast = pointsByMonth[month.minusMonths(1)]?.last()
+                    val representativeSpanDays = prevMonthLast?.let {
+                        ChronoUnit.DAYS.between(it.date, mEnd.date)
+                    }
+                    val spanIsMonthly = representativeSpanDays != null &&
+                        representativeSpanDays in MIN_MONTHLY_REPRESENTATIVE_SPAN_DAYS..MAX_MONTHLY_REPRESENTATIVE_SPAN_DAYS
+                    val isGapSpanning = !isFirstSeriesMonth && !spanIsMonthly
+                    val mPrev = when {
+                        isFirstSeriesMonth -> mPoints.first()
+                        spanIsMonthly -> prevMonthLast
+                        else -> null
+                    }
+                    val ret = if (mPrev != null && mEnd.date.isAfter(mPrev.date)) {
                         calculateAbsoluteReturn(mPrev.nav, mEnd.nav)
                     } else null
-                    MonthlyReturnCell(m, ret)
+                    val isPartialMonth = isFirstSeriesMonth &&
+                        (ChronoUnit.DAYS.between(month.atDay(1), mPoints.first().date) > MAX_CALENDAR_BOUNDARY_DRIFT_DAYS ||
+                            ChronoUnit.DAYS.between(mEnd.date, month.atEndOfMonth()) > MAX_CALENDAR_BOUNDARY_DRIFT_DAYS)
+                    MonthlyReturnCell(
+                        m,
+                        ret,
+                        isPartialMonth = isPartialMonth,
+                        isGapSpanning = isGapSpanning
+                    )
                 }
             }
 

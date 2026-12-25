@@ -240,7 +240,11 @@ data class DrawdownPoint(
 
 data class MonthlyReturnCell(
     val month: Int, // 1..12
-    val returnPercent: Double?
+    val returnPercent: Double?,
+    /** True when the return covers less than the full calendar month (e.g. first available month). */
+    val isPartialMonth: Boolean = false,
+    /** True when no valid single-month return exists (preceding month missing or its last NAV is not ~1 month before this month's), so no return is reported. */
+    val isGapSpanning: Boolean = false
 )
 
 data class CalendarYearReturn(

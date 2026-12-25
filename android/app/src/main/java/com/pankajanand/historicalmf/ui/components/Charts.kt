@@ -1546,8 +1546,15 @@ fun MonthlyReturnHeatmap(
                                     .padding(vertical = 5.dp),
                                 contentAlignment = Alignment.Center
                             ) {
+                                val label = when {
+                                    cell.isGapSpanning -> "—"
+                                    v != null -> String.format("%+.1f", v) +
+                                        if (cell.isPartialMonth) "*" else ""
+                                    cell.isPartialMonth -> "·*"
+                                    else -> "·"
+                                }
                                 Text(
-                                    v?.let { String.format("%+.1f", it) } ?: "·",
+                                    label,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = if (v != null && kotlin.math.abs(v) >= 5.0) FontWeight.Bold else FontWeight.Medium,
                                     color = when {

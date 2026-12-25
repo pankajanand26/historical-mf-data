@@ -927,7 +927,9 @@ private fun CalendarHeatmapCard(years: List<CalendarYearReturn>) {
             }
             MonthlyReturnHeatmap(years = years)
             Text(
-                "* Partial calendar year based on available NAV dates. Swipe horizontally to view all months.",
+                "* Partial calendar year/month based on available NAV dates. " +
+                    "In month cells, — means no valid single-month return (preceding month missing, or its NAVs are not about a month apart); " +
+                    "· means no NAV that month. Swipe horizontally to view all months.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
