@@ -206,13 +206,16 @@ data class FreefincalCaptureResult(
 /**
  * Freefincal rolling 90-day Ulcer Score (Oct 2025 screener metric):
  * % of comparable aligned month-end dates where fund Ulcer Index < benchmark Ulcer Index.
- * All-zero-drawdown tie periods are excluded from [totalPeriods] and the averaged Ulcer values.
+ * All-zero-drawdown tie periods are excluded from [totalPeriods] and the averaged Ulcer values;
+ * [alignedPeriods] counts all paired sampled month-ends before that exclusion, so interior
+ * month-end mismatches dropped from alignment remain distinguishable from zero-drawdown ties.
  */
 data class FreefincalUlcerScoreResult(
     val totalPeriods: Int,
     val ulcerScorePct: Double,
     val fundAvgUlcer90d: Double,
-    val benchAvgUlcer90d: Double
+    val benchAvgUlcer90d: Double,
+    val alignedPeriods: Int = 0
 )
 
 /**

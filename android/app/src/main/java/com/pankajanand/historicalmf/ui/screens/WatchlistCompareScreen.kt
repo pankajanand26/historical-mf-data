@@ -930,7 +930,7 @@ private fun FreefincalCaptureCompareCard(
             }
 
             Text(
-                "Exact freefincal monthly CAGR methodology: consecutive aligned months; Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100, DCR = Fund/Bench × 100, Capture Ratio = UCR/DCR (N/M when DCR ≤ 0). Index-fund NAVs proxy for TRI (AMFI data only). 90d Ulcer Score = % of comparable stress periods (zero-drawdown ties excluded) where fund's rolling 90-day Ulcer Index < benchmark's; parentheses show the comparable period count; — = unavailable (no comparable stress periods or <3 aligned month-ends).",
+                "Exact freefincal monthly CAGR methodology: consecutive aligned months; Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100, DCR = Fund/Bench × 100, Capture Ratio = UCR/DCR (N/M when DCR ≤ 0). Index-fund NAVs proxy for TRI (AMFI data only). 90d Ulcer Score = % of comparable stress periods (zero-drawdown ties excluded) where fund's rolling 90-day Ulcer Index < benchmark's; parentheses show comparable/aligned sampled period counts (Np/Na); — = unavailable (no comparable stress periods or <3 aligned sampled month-ends).",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

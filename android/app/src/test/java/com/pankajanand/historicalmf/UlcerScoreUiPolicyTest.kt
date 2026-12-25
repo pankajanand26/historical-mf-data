@@ -14,12 +14,13 @@ class UlcerScoreUiPolicyTest {
     fun ulcerScoreFormatIncludesComparablePeriodCount() {
         val score = FreefincalUlcerScoreResult(
             totalPeriods = 2,
+            alignedPeriods = 5,
             ulcerScorePct = 100.0,
             fundAvgUlcer90d = 0.0,
             benchAvgUlcer90d = 5.3868
         )
 
-        assertEquals("100.0% (2p)", formatUlcerScoreWithPeriods(score))
+        assertEquals("100.0% (2p/5a)", formatUlcerScoreWithPeriods(score))
     }
 
     @Test
@@ -27,11 +28,11 @@ class UlcerScoreUiPolicyTest {
         assertEquals("—", formatUlcerScoreWithPeriods(null))
         assertEquals("Unavailable", ULCER_SCORE_UNAVAILABLE_LABEL)
         assertEquals(
-            "90d Ulcer Score needs ≥3 sampled common month-end dates (at least two NAVs in each rolling window) and at least one comparable stress period (all-zero-drawdown ties are excluded).",
+            "90d Ulcer Score needs ≥3 sampled common month-end dates (at least two NAVs in each rolling window), paired first-return and last months, and at least one comparable stress period (all-zero-drawdown ties are excluded).",
             ULCER_SCORE_UNAVAILABLE_NOTE
         )
         assertEquals(
-            "Np = comparable stress periods (zero-drawdown ties excluded).",
+            "Np/Na = comparable stress periods / aligned sampled months (zero-drawdown ties excluded).",
             ULCER_SCORE_PERIODS_LEGEND
         )
     }

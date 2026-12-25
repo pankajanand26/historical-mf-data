@@ -166,10 +166,7 @@ object FinanceMath {
         baselinePeak: Double? = null,
         baselinePeakDate: LocalDate? = null
     ): RiskMetrics {
-        val points = rawPoints
-            .filter { it.nav > 0.0 }
-            .sortedBy { it.date }
-            .distinctBy { it.date }
+        val points = cleanPositiveNavByDate(rawPoints)
         if (points.isEmpty()) return RiskMetrics()
 
         val effectiveBaseline = baselinePeak?.takeIf { it > 0.0 }
@@ -647,7 +644,8 @@ object FinanceMath {
             totalPeriods = comparableCount,
             ulcerScorePct = (beatCount / n) * 100.0,
             fundAvgUlcer90d = fSum / n,
-            benchAvgUlcer90d = bSum / n
+            benchAvgUlcer90d = bSum / n,
+            alignedPeriods = filteredDates.size
         )
     }
 
@@ -855,16 +853,8 @@ object FinanceMath {
         directHistory: List<NavPoint>,
         regularHistory: List<NavPoint>
     ): Pair<List<NavPoint>, List<NavPoint>>? {
-        val directByDate = directHistory
-            .filter { it.nav > 0.0 }
-            .sortedBy { it.date }
-            .distinctBy { it.date }
-            .associateBy { it.date }
-        val regularByDate = regularHistory
-            .filter { it.nav > 0.0 }
-            .sortedBy { it.date }
-            .distinctBy { it.date }
-            .associateBy { it.date }
+        val directByDate = cleanPositiveNavByDate(directHistory).associateBy { it.date }
+        val regularByDate = cleanPositiveNavByDate(regularHistory).associateBy { it.date }
         val commonDates = directByDate.keys.intersect(regularByDate.keys).sorted()
         if (commonDates.size < 2) return null
         val alignedDirect = commonDates.map { NavPoint(it, directByDate.getValue(it).nav) }
@@ -1295,10 +1285,7 @@ object FinanceMath {
         rawPoints: List<NavPoint>,
         window: RollingWindow
     ): RollingReturnSummary? {
-        val points = rawPoints
-            .filter { it.nav > 0.0 }
-            .sortedBy { it.date }
-            .distinctBy { it.date }
+        val points = cleanPositiveNavByDate(rawPoints)
         if (points.size < 2) return null
 
         val result = ArrayList<RollingReturnPoint>()

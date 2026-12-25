@@ -734,9 +734,9 @@ class FinanceMathTest {
             NavPoint(start.plusMonths(m.toLong()), 100.0 + m)
         }
         val withDuplicate = clean.toMutableList().apply {
-            // Appended duplicate loses: first-in-input NAV per date wins (stable sort),
-            // mirroring calculateRiskMetrics' distinctBy policy.
-            add(NavPoint(LocalDate.of(2024, 2, 1), 999.0))
+            // Prepended duplicate loses: last-in-input NAV per date wins (stable sort),
+            // the unified policy shared with drawdown/month-end alignment.
+            add(0, NavPoint(LocalDate.of(2024, 2, 1), 999.0))
         }
 
         val baseline = FinanceMath.calculateRollingReturns(clean, RollingWindow.ONE_YEAR)
@@ -1661,6 +1661,7 @@ class FinanceMathTest {
         assertNotNull(score)
         // Months with zero drawdown in both series are excluded from count and averages.
         assertEquals(2, score!!.totalPeriods)
+        assertEquals(5, score.alignedPeriods)
         assertEquals(100.0, score.ulcerScorePct, 1e-4)
         assertEquals(0.0, score.fundAvgUlcer90d, 1e-6)
         val expectedBenchAvg = (kotlin.math.sqrt(100.0 / 3.0) + kotlin.math.sqrt(500.0 / 3.0)) / 2.0
@@ -1697,6 +1698,7 @@ class FinanceMathTest {
         // Aligned dates: Feb 29 and Mar 31 have benchmark stress; Apr is unpaired;
         // May/Jun are zero ties.
         assertEquals(2, score!!.totalPeriods)
+        assertEquals(4, score.alignedPeriods)
         assertEquals(100.0, score.ulcerScorePct, 1e-4)
         val expectedBenchAvg = (kotlin.math.sqrt(50.0) + kotlin.math.sqrt(100.0 / 3.0)) / 2.0
         assertEquals(expectedBenchAvg, score.benchAvgUlcer90d, 1e-4)
