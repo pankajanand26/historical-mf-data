@@ -19,6 +19,7 @@ import com.pankajanand.historicalmf.domain.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -50,11 +51,14 @@ class MfRepository(private val context: Context) {
     @Volatile
     private var cachedFuzzyResults: List<Scheme> = emptyList()
 
+    private val peerCache = PeerDataCache()
+
     private fun notifyChanged() {
         cachedCatalogForSearch = null
         cachedFilterKey = ""
         cachedFuzzyResults = emptyList()
-        _dataVersion.value = _dataVersion.value + 1L
+        peerCache.invalidate()
+        _dataVersion.update { it + 1L }
     }
 
     suspend fun loadThemePreference() = withContext(Dispatchers.IO) {
@@ -271,57 +275,89 @@ class MfRepository(private val context: Context) {
         if (!scheme.supportsTotalReturnAnalytics) return@withContext (null to emptyList())
         if (scheme.category.isBlank() || schemeHistory.size < 2) return@withContext (null to emptyList())
         val sebiInfo = com.pankajanand.historicalmf.domain.SebiCategories.classify(scheme.category)
+        val peerGroup = com.pankajanand.historicalmf.domain.SebiCategories.peerGroupFor(
+            rawCategory = scheme.category,
+            schemeName = scheme.schemeName,
+            amc = scheme.amc
+        )
         val matchedRaw = com.pankajanand.historicalmf.domain.SebiCategories.matchingRawCategories(
             allRawCategories = dbHelper.getDistinctCategories(),
             sebiCategoryName = sebiInfo.name,
             sebiGroup = sebiInfo.group
         )
-        val peers = dbHelper.getSchemesWithMinHistoryInCategories(
+        val categoryPeers = dbHelper.getSchemesWithMinHistoryInCategories(
             rawCategories = matchedRaw.ifEmpty { listOf(scheme.category) },
             optionType = scheme.optionType,
             plan = scheme.plan,
-            minPoints = 5,
-            limit = 120
+            minPoints = 5
         )
-        if (peers.size < 2) return@withContext (null to emptyList())
-
-        val peerHistories = ArrayList<List<NavPoint>>(peers.size)
-        val ret1YList = mutableListOf<Double>()
-        val ret3YList = mutableListOf<Double>()
-        val ret5YList = mutableListOf<Double>()
-
-        for (p in peers) {
-            val h = if (p.schemeCode == scheme.schemeCode) schemeHistory else dbHelper.getNavHistory(p.schemeCode)
-            if (h.size < 5) continue
-            if (p.schemeCode != scheme.schemeCode) peerHistories.add(h)
-            val rs = FinanceMath.calculateReturnsSummary(h)
-            rs.oneYear?.let { ret1YList.add(it) }
-            rs.threeYearsCagr?.let { ret3YList.add(it) }
-            rs.fiveYearsCagr?.let { ret5YList.add(it) }
+        val groupPeers = categoryPeers.filter { p ->
+            com.pankajanand.historicalmf.domain.SebiCategories.peerGroupFor(
+                rawCategory = p.category,
+                schemeName = p.schemeName,
+                amc = p.amc
+            ).key == peerGroup.key
         }
+        val peers = groupPeers.filter { it.schemeCode != scheme.schemeCode }
+        if (peers.isEmpty()) return@withContext (null to emptyList())
 
+        // Include the target when present so the group cache is target-independent and can
+        // be reused when another fund in the same peer group is opened.
+        val allGroupSchemeCodes = groupPeers.map { it.schemeCode }
+        val peerSchemeCodes = peers.map { it.schemeCode }
+        val rawCategoriesKey = matchedRaw.ifEmpty { listOf(scheme.category) }.joinToString("\u0001")
+        val groupKey = PeerGroupCacheKey(
+            peerGroupKey = peerGroup.key,
+            rawCategoriesKey = rawCategoriesKey,
+            optionType = scheme.optionType,
+            plan = scheme.plan
+        )
+        val cacheVersion = _dataVersion.value
+        // Peers are fetched in batched SQL queries: month-end-only histories for the overlay,
+        // and sparse endpoint/baseline windows for ranking, avoiding per-peer full daily loads.
+        // Results are cached per dataVersion/peer group so revisiting the screen or another fund
+        // in the same peer group avoids rescanning nav_data.
+        val monthEndHistories = peerCache.monthEndHistories(cacheVersion, groupKey) ?: run {
+            val loaded = dbHelper.getMonthEndNavHistories(allGroupSchemeCodes)
+            peerCache.putMonthEndHistories(cacheVersion, groupKey, loaded)
+            loaded
+        }
+        val peerHistories = peerSchemeCodes.mapNotNull { code ->
+            monthEndHistories[code]?.takeIf { it.isNotEmpty() }
+        }
         if (peerHistories.isEmpty()) return@withContext (null to emptyList())
-        val targetRet = FinanceMath.calculateReturnsSummary(schemeHistory)
-        val (r1, t1, p1) = FinanceMath.computeRankAndTopPercent(targetRet.oneYear, ret1YList)
-        val (r3, t3, p3) = FinanceMath.computeRankAndTopPercent(targetRet.threeYearsCagr, ret3YList)
-        val (r5, t5, p5) = FinanceMath.computeRankAndTopPercent(targetRet.fiveYearsCagr, ret5YList)
+
+        val commonEndDate = schemeHistory.filter { it.nav > 0.0 }.maxOfOrNull { it.date }
+            ?: return@withContext (null to peerHistories)
+        val returnKey = PeerReturnCacheKey(groupKey, commonEndDate)
+        val peerReturnMap = peerCache.peerReturnHistories(cacheVersion, returnKey) ?: run {
+            val loaded = dbHelper.getNavHistoriesForPeerReturns(allGroupSchemeCodes, commonEndDate)
+            peerCache.putPeerReturnHistories(cacheVersion, returnKey, loaded)
+            loaded
+        }
+        val peerReturnHistories = peerSchemeCodes.mapNotNull { code ->
+            peerReturnMap[code]?.takeIf { it.isNotEmpty() }
+        }
+        val stats = FinanceMath.computeCategoryPeerStats(schemeHistory, peerReturnHistories)
+            ?: return@withContext (null to emptyList())
+        if (stats.totalPeers < 2) return@withContext (null to peerHistories)
 
         val ranking = com.pankajanand.historicalmf.domain.CategoryPeerRanking(
-            categoryLabel = sebiInfo.name,
+            categoryLabel = peerGroup.label,
             optionType = "${scheme.plan} · ${scheme.optionType}",
-            totalPeers = peerHistories.size + 1,
-            rank1Y = r1,
-            total1Y = t1,
-            topPercent1Y = p1,
-            rank3Y = r3,
-            total3Y = t3,
-            topPercent3Y = p3,
-            rank5Y = r5,
-            total5Y = t5,
-            topPercent5Y = p5,
-            categoryAvg1Y = if (ret1YList.isNotEmpty()) ret1YList.average() else null,
-            categoryAvg3Y = if (ret3YList.isNotEmpty()) ret3YList.average() else null,
-            categoryAvg5Y = if (ret5YList.isNotEmpty()) ret5YList.average() else null
+            totalPeers = stats.totalPeers,
+            rank1Y = stats.rank1Y,
+            total1Y = stats.total1Y,
+            topPercent1Y = stats.topPercent1Y,
+            rank3Y = stats.rank3Y,
+            total3Y = stats.total3Y,
+            topPercent3Y = stats.topPercent3Y,
+            rank5Y = stats.rank5Y,
+            total5Y = stats.total5Y,
+            topPercent5Y = stats.topPercent5Y,
+            categoryAvg1Y = stats.categoryAvg1Y,
+            categoryAvg3Y = stats.categoryAvg3Y,
+            categoryAvg5Y = stats.categoryAvg5Y
         )
         ranking to peerHistories
     }

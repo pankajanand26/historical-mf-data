@@ -21,6 +21,11 @@ data class SebiCategoryInfo(
     val name: String
 )
 
+data class CategoryPeerGroup(
+    val key: String,
+    val label: String
+)
+
 /**
  * Deterministic mapping from all raw AMFI category strings (singular/plural, pre-SEBI legacy,
  * mojibake punctuation, and 2026 Master Circular labels) to official SEBI categories.
@@ -183,6 +188,214 @@ object SebiCategories {
             }
             else -> if (isRegular) 100822 else 120716
         }
+    }
+
+    /**
+     * Peer-analytics bucket for a scheme. Most categories map directly to their SEBI category,
+     * but two overly broad buckets are split:
+     * - Index Funds -> Debt / Hybrid / Equity sub-groups (raw category first, scheme name
+     *   fallback). Equity index funds are further split into Broad Market, Sector & Thematic,
+     *   Factor & Strategy, and Overseas buckets so unrelated indices are not ranked together.
+     * - Sectoral / Thematic -> sector/theme sub-groups inferred from the scheme name after
+     *   stripping the AMC prefix so AMC brands (e.g. "Quant", "Bank of India") do not pose as themes.
+     */
+    fun peerGroupFor(rawCategory: String, schemeName: String = "", amc: String = ""): CategoryPeerGroup {
+        val info = classify(rawCategory)
+        val nameWithoutAmc = stripAmcPrefix(schemeName, amc)
+        return when (info.name) {
+            "Index Funds" -> indexPeerGroup(rawCategory, nameWithoutAmc)
+            "Sectoral / Thematic" -> sectoralPeerGroup(nameWithoutAmc)
+            else -> CategoryPeerGroup(key = "${info.group.name}:${info.name}", label = info.name)
+        }
+    }
+
+    private fun stripAmcPrefix(schemeName: String, amc: String): String {
+        val name = schemeName.trim()
+        val amcBase = amc.replace("Mutual Fund", "", ignoreCase = true).trim()
+        if (name.isEmpty() || amcBase.isEmpty()) return name
+        if (!name.startsWith(amcBase, ignoreCase = true)) return name
+        return name.substring(amcBase.length).trimStart(' ', '-', '–', '—', ':', '.')
+    }
+
+    private fun indexPeerGroup(rawCategory: String, schemeName: String): CategoryPeerGroup {
+        val raw = rawCategory.lowercase(Locale.ENGLISH)
+        val name = schemeName.lowercase(Locale.ENGLISH)
+        val assetClass = when {
+            raw.contains("index funds - debt") -> "debt"
+            raw.contains("index funds - hybrid") -> "hybrid"
+            raw.contains("index funds - equity") -> "equity"
+            isHybridIndexName(name) -> "hybrid"
+            isDebtIndexName(name) -> "debt"
+            else -> "equity"
+        }
+        return when (assetClass) {
+            "debt" -> CategoryPeerGroup("index:debt", "Index Funds - Debt")
+            "hybrid" -> CategoryPeerGroup("index:hybrid", "Index Funds - Hybrid")
+            else -> equityIndexPeerGroup(name)
+        }
+    }
+
+    private val indexEquityFactorKeywords = listOf(
+        "momentum", "quality", "value", "alpha", "low volatility", "low-volatility",
+        "equal weight", "shariah", "enhanced value"
+    )
+
+    private val indexEquitySectorKeywords = listOf(
+        "banking", "bank", "bankex", "financial services", "financials", "bfsi",
+        "information technology", "technology", "teck", "tech", "digital", "internet",
+        "telecom", "it", "niftyit", "pharma", "healthcare", "health", "medical", "auto", "automotive",
+        "realty", "real estate", "reit", "reits", "housing", "infrastructure", "infra",
+        "energy", "power", "metal", "commodities", "consumption", "consumer", "fmcg",
+        "manufacturing", "defence", "defense", "chemical", "tourism", "railways",
+        "capital market", "capital markets", "sector leaders", "business group",
+        "business groups", "clean environment", "environment", "services", "psu"
+    )
+
+    private val indexEquityOverseasKeywords = listOf(
+        "s&p 500", "nasdaq", "hang seng", "dow jones", "ftse", "nikkei", "msci world",
+        "global", "overseas", "us equity", "us bluechip", "world", "japan", "taiwan",
+        "asian", "emerging markets", "greater china", "europe"
+    )
+
+    private val indexEquityBroadKeywords = listOf(
+        "nifty 50", "nifty50", "nifty 100", "nifty100", "nifty 200", "nifty200",
+        "nifty 500", "nifty500", "nifty next 50", "nifty next50", "nifty total market",
+        "nifty largemidcap", "nifty large midcap", "nifty midcap", "nifty smallcap",
+        "nifty small cap", "nifty midsmallcap", "nifty mid smallcap", "nifty microcap",
+        "nifty index", "bse sensex", "sensex", "bse 500", "bse500", "bse 1000",
+        "bse1000", "bse total market", "bse midcap", "bse smallcap", "midsmallcap"
+    )
+
+    private fun equityIndexPeerGroup(name: String): CategoryPeerGroup {
+        val (bucketKey, bucketLabel) = when {
+            indexEquityFactorKeywords.any { containsWholeWord(name, it) } ->
+                "factor" to "Factor & Strategy"
+            indexEquitySectorKeywords.any { containsWholeWord(name, it) } ->
+                "sector" to "Sector & Thematic"
+            indexEquityOverseasKeywords.any { containsWholeWord(name, it) } ->
+                "overseas" to "Overseas"
+            indexEquityBroadKeywords.any { name.contains(it) } ->
+                "broad" to "Broad Market"
+            else -> "other" to "Other"
+        }
+        return CategoryPeerGroup(
+            key = "index:equity:$bucketKey",
+            label = "Index Funds - Equity ($bucketLabel)"
+        )
+    }
+
+    private val hybridRatioPattern = Regex("\\d{1,2}\\s*:\\s*\\d{1,2}")
+
+    private fun isHybridIndexName(name: String): Boolean {
+        val hasDebtLeg = listOf("g-sec", "gsec", "g sec", "gilt", "sdl", "bond", "debt", "aaa")
+            .any { name.contains(it) }
+        if (!hasDebtLeg) return false
+        val hasHybridWeighting = hybridRatioPattern.containsMatchIn(name) ||
+            containsWholeWord(name, "plus")
+        if (!hasHybridWeighting) return false
+        // Debt+debt target-maturity combinations (Bond Plus SDL, SDL Plus G-Sec, etc.) carry
+        // ratios/Plus but no equity leg; equity-only ratio indices (e.g. MidSmallcap 50:50)
+        // carry no debt leg. Only names with both legs are genuine hybrids.
+        val hasEquityLeg = listOf(
+            "large", "midcap", "smallcap", "momentum", "equity", "multicap", "sensex",
+            "total market", "nifty50", "nifty100", "nifty200", "nifty500",
+            "nifty 50", "nifty 100", "nifty 200", "nifty 500", "nifty next 50"
+        ).any { name.contains(it) }
+        return hasEquityLeg
+    }
+
+    private fun isDebtIndexName(name: String): Boolean = listOf(
+        "g-sec", "gsec", "g sec", "gilt", "sdl", "bond", "debt", "crisil",
+        "t-bill", "tbill", "treasury", "money market", "liquid", "overnight",
+        "duration", "aaa", "nbfc"
+    ).any { name.contains(it) }
+
+    private data class SectoralPeerTheme(
+        val key: String,
+        val label: String,
+        val keywords: List<String>
+    )
+
+    private val sectoralPeerThemes: List<SectoralPeerTheme> = listOf(
+        SectoralPeerTheme(
+            "banking", "Banking & Financial Services",
+            listOf("banking", "financial services", "bfsi")
+        ),
+        SectoralPeerTheme(
+            "technology", "Technology & Digital",
+            listOf("technology", "teck", "digital", "information technology", "semiconductor", "software")
+        ),
+        SectoralPeerTheme(
+            "pharma", "Pharma & Healthcare",
+            listOf("pharma", "healthcare", "health & wellness", "health and wellness", "medical", "wellness")
+        ),
+        SectoralPeerTheme(
+            "infrastructure", "Infrastructure, Logistics & Real Estate",
+            listOf(
+                "infrastructure", "infra", "transportation", "logistics", "housing", "realty",
+                "real estate", "construction", "cement", "ports", "railway", "roads"
+            )
+        ),
+        SectoralPeerTheme(
+            "manufacturing", "Manufacturing, Auto & Defence",
+            listOf("manufacturing", "manufacture", "defence", "defense", "automotive", "capital goods", "industrial", "machinery")
+        ),
+        SectoralPeerTheme(
+            "consumption", "Consumption, FMCG & Services",
+            listOf("consumption", "consumer", "fmcg", "rural", "retail", "food", "services", "export", "exports")
+        ),
+        SectoralPeerTheme(
+            "energy", "Energy, Power & Resources",
+            listOf("energy", "power", "natural resources", "resources", "commodities", "comma", "oil", "gas", "metal", "mining")
+        ),
+        SectoralPeerTheme(
+            "esg", "ESG & Ethical",
+            listOf("esg", "ethical", "sustainable", "best-in-class", "best in class")
+        ),
+        SectoralPeerTheme(
+            "quant", "Quant, Factor & Momentum",
+            listOf("quant", "momentum", "multi-factor", "multifactor", "minimum variance", "quantamental", "quality", "low volatility", "factor")
+        ),
+        SectoralPeerTheme(
+            "international", "International & MNC",
+            listOf("mnc", "international", "overseas", "global", "us equity", "us bluechip", "bluechip", "japan", "taiwan", "asian", "emerging markets", "greater china", "europe", "world")
+        ),
+        SectoralPeerTheme(
+            "psu", "PSU & Public Sector",
+            listOf("psu", "public sector")
+        ),
+        SectoralPeerTheme(
+            "innovation", "Innovation & New Age",
+            listOf("innovation", "innovative", "ipo", "recently listed", "startup", "start-up", "new age")
+        ),
+        SectoralPeerTheme(
+            "business_cycle", "Business Cycle & Special Opportunities",
+            listOf("business cycle", "business cycles", "special opportunities", "opportunities", "conglomerate", "conglomerates", "pioneer", "t.i.g.e.r", "build india", "sector rotation")
+        )
+    )
+
+    private fun sectoralPeerGroup(schemeName: String): CategoryPeerGroup {
+        val name = schemeName.lowercase(Locale.ENGLISH)
+        val theme = sectoralPeerThemes.firstOrNull { theme ->
+            theme.keywords.any { containsWholeWord(name, it) }
+        }
+        return if (theme != null) {
+            CategoryPeerGroup("sectoral:${theme.key}", "Sectoral / Thematic - ${theme.label}")
+        } else {
+            CategoryPeerGroup("sectoral:other", "Sectoral / Thematic - Other")
+        }
+    }
+
+    private fun containsWholeWord(name: String, keyword: String): Boolean {
+        var start = name.indexOf(keyword)
+        while (start >= 0) {
+            val beforeOk = start == 0 || !name[start - 1].isLetterOrDigit()
+            val end = start + keyword.length
+            val afterOk = end == name.length || !name[end].isLetterOrDigit()
+            if (beforeOk && afterOk) return true
+            start = name.indexOf(keyword, start + 1)
+        }
+        return false
     }
 
     /** Given all raw categories present in SQLite, returns raw strings matching a SEBI category name. */

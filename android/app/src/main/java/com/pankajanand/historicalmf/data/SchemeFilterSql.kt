@@ -2,6 +2,7 @@ package com.pankajanand.historicalmf.data
 
 import com.pankajanand.historicalmf.domain.SchemeFilter
 import com.pankajanand.historicalmf.domain.SortOption
+import java.time.LocalDate
 
 /**
  * Optional aggregate join over `nav_data` providing alias `nc(scheme_code, cnt)` for
@@ -112,6 +113,92 @@ internal fun buildSchemeCountQuery(
         }
     }
     return sql to args
+}
+
+/**
+ * SQL executed by MfDatabaseHelper.getSchemesWithMinHistoryInCategories().
+ * Deliberately unbounded: peer analytics must cover the full category/sub-group, never a
+ * row-count-ordered prefix such as the old LIMIT 120.
+ */
+internal fun buildCategoryPeerSchemesQuery(
+    rawCategories: List<String>,
+    optionType: String,
+    plan: String,
+    minPoints: Int
+): Pair<String, Array<String>> {
+    require(rawCategories.isNotEmpty()) { "rawCategories must not be empty" }
+    val placeholders = rawCategories.joinToString(",") { "?" }
+    val sql = """
+        SELECT s.scheme_code, s.scheme_name, s.amc, s.category, s.plan, s.option_type,
+               s.isin_payout, s.isin_reinvestment, s.latest_nav, s.latest_date, s.prev_nav,
+               CASE WHEN w.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_watch,
+               CASE WHEN c.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_comp
+        FROM scheme_data s
+        INNER JOIN (
+            SELECT scheme_code, COUNT(*) AS cnt FROM nav_data GROUP BY scheme_code HAVING cnt >= $minPoints
+        ) nc ON nc.scheme_code = s.scheme_code
+        LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
+        LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
+        WHERE s.category IN ($placeholders) AND s.option_type = ? AND s.plan = ?
+        ORDER BY nc.cnt DESC, s.scheme_code ASC
+    """.trimIndent()
+    val args = (rawCategories + listOf(optionType, plan)).toTypedArray()
+    return sql to args
+}
+
+/**
+ * Batched month-end peer NAV query: one last positive NAV per scheme/calendar month.
+ * Feeds the category-average overlay without loading full daily peer histories.
+ */
+internal fun buildMonthEndNavHistoriesQuery(schemeCodes: List<Int>): Pair<String, Array<String>> {
+    require(schemeCodes.isNotEmpty()) { "schemeCodes must not be empty" }
+    val placeholders = schemeCodes.joinToString(",") { "?" }
+    val sql = """
+        SELECT n.scheme_code, n.date, n.nav
+        FROM nav_data n
+        INNER JOIN (
+            SELECT scheme_code, substr(date, 1, 7) AS ym, MAX(date) AS max_date
+            FROM nav_data
+            WHERE scheme_code IN ($placeholders) AND nav > 0
+            GROUP BY scheme_code, substr(date, 1, 7)
+        ) m ON m.scheme_code = n.scheme_code AND m.max_date = n.date
+        WHERE n.nav > 0
+        ORDER BY n.scheme_code ASC, n.date ASC
+    """.trimIndent()
+    return sql to schemeCodes.map { it.toString() }.toTypedArray()
+}
+
+/**
+ * Batched peer ranking query: only the exact common end date plus NAVs within the
+ * 1Y/3Y/5Y baseline tolerance windows, so FinanceMath can reconstruct period returns
+ * exactly without fetching full daily history for every peer.
+ */
+internal fun buildPeerReturnWindowsQuery(
+    schemeCodes: List<Int>,
+    commonEnd: LocalDate,
+    toleranceDays: Long
+): Pair<String, Array<String>> {
+    require(schemeCodes.isNotEmpty()) { "schemeCodes must not be empty" }
+    val placeholders = schemeCodes.joinToString(",") { "?" }
+    val args = schemeCodes.map { it.toString() }.toMutableList()
+    val dateClauses = mutableListOf<String>()
+    dateClauses.add("n.date = ?")
+    args.add(commonEnd.toString())
+    for (months in listOf(12L, 36L, 60L)) {
+        val target = commonEnd.minusMonths(months)
+        dateClauses.add("(n.date >= ? AND n.date <= ?)")
+        args.add(target.minusDays(toleranceDays).toString())
+        args.add(target.plusDays(toleranceDays).toString())
+    }
+    val sql = """
+        SELECT n.scheme_code, n.date, n.nav
+        FROM nav_data n
+        WHERE n.scheme_code IN ($placeholders)
+          AND n.nav > 0
+          AND (${dateClauses.joinToString(" OR ")})
+        ORDER BY n.scheme_code ASC, n.date ASC
+    """.trimIndent()
+    return sql to args.toTypedArray()
 }
 
 /** SQL executed by MfDatabaseHelper.searchSchemes(filter, limit, offset). */

@@ -2558,4 +2558,77 @@ class FinanceMathTest {
         assertTrue(row.isPartialYear)
         assertEquals(20.0, row.yearReturnPercent!!, 1e-6)
     }
+
+    @Test
+    fun freefincalRollingConsistencyAlignsDailyAndMonthlyDataOnCommonDates() {
+        val monthlyDates = generateSequence(LocalDate.of(2022, 1, 15)) { it.plusMonths(1) }
+            .takeWhile { !it.isAfter(LocalDate.of(2024, 6, 15)) }
+            .toList()
+        // A full up/down cycle ensures both positive and negative rolling 1Y windows exist.
+        val benchNavs = monthlyDates.indices.map { i ->
+            when {
+                i < 12 -> 100.0 + i * 4.0
+                i < 24 -> 144.0 - (i - 11) * 5.0
+                else -> 84.0 + (i - 23) * 6.0
+            }
+        }
+        val bench = monthlyDates.zip(benchNavs) { d, n -> NavPoint(d, n) }
+        val benchByDate = bench.associateBy { it.date }
+        val fund = generateSequence(LocalDate.of(2022, 1, 15)) { it.plusDays(1) }
+            .takeWhile { !it.isAfter(LocalDate.of(2024, 6, 15)) }
+            .map { date ->
+                // Matches the benchmark on shared month dates, but has unrelated values between them.
+                NavPoint(date, benchByDate[date]?.nav ?: 250.0)
+            }
+            .toList()
+
+        val consistency = FinanceMath.calculateFreefincalRollingConsistency(
+            fund,
+            bench,
+            RollingWindow.ONE_YEAR
+        )
+
+        assertNotNull(consistency)
+        val expectedWindows = FinanceMath.calculateRollingReturns(bench, RollingWindow.ONE_YEAR)!!.points.size
+        assertEquals(expectedWindows, consistency!!.totalWindows)
+        assertTrue(consistency.upsideWindows > 0)
+        assertTrue(consistency.downsideWindows > 0)
+        assertEquals(100.0, consistency.returnOutperformanceConsistencyPct, 1e-6)
+        assertEquals(100.0, consistency.upsidePerformanceConsistencyPct!!, 1e-6)
+        assertEquals(100.0, consistency.downsideProtectionConsistencyPct!!, 1e-6)
+    }
+
+    @Test
+    fun freefincalRollingConsistencyCountsAllAlignedWindowsAndTreatsTiesConsistently() {
+        val start = LocalDate.of(2022, 1, 1)
+        val end = LocalDate.of(2023, 12, 31)
+        val days = generateSequence(start) { it.plusDays(1) }
+            .takeWhile { !it.isAfter(end) }
+            .toList()
+        val history = days.mapIndexed { i, date ->
+            val nav = if (i <= 364) {
+                100.0 + i * 40.0 / 364.0
+            } else {
+                140.0 - (i - 365) * 60.0 / 364.0
+            }
+            NavPoint(date, nav)
+        }
+
+        val consistency = FinanceMath.calculateFreefincalRollingConsistency(
+            history,
+            history,
+            RollingWindow.ONE_YEAR
+        )
+
+        assertNotNull(consistency)
+        val rolling = FinanceMath.calculateRollingReturns(history, RollingWindow.ONE_YEAR)!!
+        assertEquals(rolling.points.size, consistency!!.totalWindows)
+        assertTrue(consistency.totalWindows > 300)
+        assertTrue(consistency.upsideWindows > 0)
+        assertTrue(consistency.downsideWindows > 0)
+        // Identical fund/benchmark ties must count the same way in every metric.
+        assertEquals(100.0, consistency.returnOutperformanceConsistencyPct, 1e-6)
+        assertEquals(100.0, consistency.upsidePerformanceConsistencyPct!!, 1e-6)
+        assertEquals(100.0, consistency.downsideProtectionConsistencyPct!!, 1e-6)
+    }
 }

@@ -219,7 +219,10 @@ data class FreefincalUlcerScoreResult(
 )
 
 /**
- * Freefincal rolling consistency metrics over overlapping windows of length [window].
+ * Freefincal rolling consistency metrics over rolling windows of length [window] on exact
+ * common fund/benchmark NAV dates. [totalWindows] counts all aligned rolling windows (not
+ * monthly snapshots). Ties (fund return == benchmark return) count as consistent in all three
+ * metrics.
  */
 data class FreefincalConsistencyResult(
     val window: RollingWindow,
@@ -269,6 +272,29 @@ data class DirectRegularComparison(
     val fiveYearSipRegularValue: Double?
 )
 
+/**
+ * Aligned peer-ranking statistics. [totalPeers] counts the aligned comparison universe
+ * including the target; [total1Y]/[total3Y]/[total5Y] count funds with a return for that period.
+ * Category averages are peer-only (the target is excluded). Ties share the worst rank of the
+ * tied group.
+ */
+data class CategoryPeerStats(
+    val totalPeers: Int,
+    val rank1Y: Int?,
+    val total1Y: Int,
+    val topPercent1Y: Int?,
+    val rank3Y: Int?,
+    val total3Y: Int,
+    val topPercent3Y: Int?,
+    val rank5Y: Int?,
+    val total5Y: Int,
+    val topPercent5Y: Int?,
+    val categoryAvg1Y: Double?,
+    val categoryAvg3Y: Double?,
+    val categoryAvg5Y: Double?
+)
+
+/** UI-facing category peer ranking built from aligned [CategoryPeerStats]. */
 data class CategoryPeerRanking(
     val categoryLabel: String,
     val optionType: String,

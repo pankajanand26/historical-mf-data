@@ -26,7 +26,7 @@ object FinanceMath {
     private const val MAX_SIP_FORWARD_NAV_DAYS = 5L
     // Period-return baselines must sit close to the calendar target: this tolerates monthly
     // seed cadence plus weekends/holidays, while rejecting multi-month NAV gaps as stale.
-    private const val MAX_PERIOD_BASELINE_STALENESS_DAYS = 45L
+    const val MAX_PERIOD_BASELINE_STALENESS_DAYS = 45L
     // Weekend/holiday drift allowed at an exact calendar boundary (Jan 1 / Dec 31): a first
     // NAV a few days after Jan 1, or a last NAV a few days before Dec 31, still covers the
     // boundary. Mid-month starts/ends exceed this and stay partial.
@@ -152,6 +152,76 @@ object FinanceMath {
             fiveYearsCagr = calculatePeriodReturn(points, 60)?.first,
             maxReturn = maxReturn,
             maxIsAnnualized = maxIsAnnualized
+        )
+    }
+
+    /**
+     * Returns the trailing 1Y/3Y/5Y summary measured at [endDate], truncating any points after
+     * it. Returns null when the series has fewer than two positive NAVs up to [endDate] or no
+     * NAV exactly on [endDate], so stale/misaligned peers are excluded instead of being ranked
+     * over a different window. The end date is exact; each period's baseline uses the same
+     * [MAX_PERIOD_BASELINE_STALENESS_DAYS] tolerance as [calculateReturnsSummary].
+     */
+    fun calculateReturnsSummaryEndingOn(
+        rawPoints: List<NavPoint>,
+        endDate: LocalDate
+    ): ReturnsSummary? {
+        val points = cleanPositiveNavByDate(rawPoints).filter { !it.date.isAfter(endDate) }
+        if (points.size < 2 || points.last().date != endDate) return null
+        return calculateReturnsSummary(points)
+    }
+
+    /**
+     * Computes category peer ranking/averages over [peerHistories] aligned to the target's
+     * latest positive NAV date. Peers without a NAV on that exact common end date (stale) are
+     * excluded, future peer points are truncated, and the target is never included in the peer
+     * averages. [CategoryPeerStats.totalPeers] counts the aligned comparison universe including
+     * the target; per-period totals count funds that actually have that period's return.
+     */
+    fun computeCategoryPeerStats(
+        targetHistory: List<NavPoint>,
+        peerHistories: List<List<NavPoint>>
+    ): CategoryPeerStats? {
+        val commonEndDate = cleanPositiveNavByDate(targetHistory).lastOrNull()?.date ?: return null
+        val targetSummary = calculateReturnsSummaryEndingOn(targetHistory, commonEndDate)
+        val targetReturns = targetSummary ?: ReturnsSummary()
+        // Only count the target in the aligned universe when it actually has a rankable
+        // (>=2 positive NAVs ending on the common date) summary.
+        val targetInUniverse = if (targetSummary != null) 1 else 0
+        val peerSummaries = peerHistories.mapNotNull { history ->
+            val summary = calculateReturnsSummaryEndingOn(history, commonEndDate) ?: return@mapNotNull null
+            val hasPeriod = summary.oneYear != null || summary.threeYearsCagr != null || summary.fiveYearsCagr != null
+            if (hasPeriod) summary else null
+        }
+
+        val peer1Y = peerSummaries.mapNotNull { it.oneYear }
+        val peer3Y = peerSummaries.mapNotNull { it.threeYearsCagr }
+        val peer5Y = peerSummaries.mapNotNull { it.fiveYearsCagr }
+        val target1Y = targetReturns.oneYear
+        val target3Y = targetReturns.threeYearsCagr
+        val target5Y = targetReturns.fiveYearsCagr
+
+        val universe1Y = if (target1Y != null) peer1Y + target1Y else peer1Y
+        val universe3Y = if (target3Y != null) peer3Y + target3Y else peer3Y
+        val universe5Y = if (target5Y != null) peer5Y + target5Y else peer5Y
+        val (r1, t1, p1) = computeRankAndTopPercent(target1Y, universe1Y)
+        val (r3, t3, p3) = computeRankAndTopPercent(target3Y, universe3Y)
+        val (r5, t5, p5) = computeRankAndTopPercent(target5Y, universe5Y)
+
+        return CategoryPeerStats(
+            totalPeers = peerSummaries.size + targetInUniverse,
+            rank1Y = r1,
+            total1Y = t1,
+            topPercent1Y = p1,
+            rank3Y = r3,
+            total3Y = t3,
+            topPercent3Y = p3,
+            rank5Y = r5,
+            total5Y = t5,
+            topPercent5Y = p5,
+            categoryAvg1Y = peer1Y.takeIf { it.isNotEmpty() }?.average(),
+            categoryAvg3Y = peer3Y.takeIf { it.isNotEmpty() }?.average(),
+            categoryAvg5Y = peer5Y.takeIf { it.isNotEmpty() }?.average()
         )
     }
 
@@ -511,23 +581,33 @@ object FinanceMath {
     }
 
     /**
-     * Freefincal rolling consistency metrics across overlapping [window] periods:
+     * Freefincal rolling consistency metrics across overlapping [window] periods.
+     *
+     * Both series are first reduced to their exact common positive-NAV dates, then rolling
+     * returns are computed on that shared date axis. Every compared window therefore has
+     * identical start/end dates and length, and [FreefincalConsistencyResult.totalWindows]
+     * counts all aligned rolling windows (not monthly snapshots).
+     *
+     * Ties use one consistent rule across all metrics: the fund is consistent when its window
+     * return is >= the benchmark return. Benchmark up/down classification is >= 0 / < 0.
      * - Return Outperformance Consistency: % of windows where fund >= benchmark
-     * - Upside Performance Consistency: % of positive-benchmark windows where fund > benchmark
-     * - Downside Protection Consistency: % of negative-benchmark windows where fund > benchmark
+     * - Upside Performance Consistency: % of up-benchmark windows where fund >= benchmark
+     * - Downside Protection Consistency: % of down-benchmark windows where fund >= benchmark
      */
     fun calculateFreefincalRollingConsistency(
         fundHistory: List<NavPoint>,
         benchmarkHistory: List<NavPoint>,
         window: RollingWindow
     ): FreefincalConsistencyResult? {
-        val fRoll = calculateRollingReturns(fundHistory, window) ?: return null
-        val bRoll = calculateRollingReturns(benchmarkHistory, window) ?: return null
+        val aligned = alignHistoriesByDate(fundHistory, benchmarkHistory) ?: return null
+        val (fundAligned, benchAligned) = aligned
+        val fRoll = calculateRollingReturns(fundAligned, window) ?: return null
+        val bRoll = calculateRollingReturns(benchAligned, window) ?: return null
 
-        val fByYm = fRoll.points.associateBy { java.time.YearMonth.from(it.endDate) }
-        val bByYm = bRoll.points.associateBy { java.time.YearMonth.from(it.endDate) }
-        val common = fByYm.keys.intersect(bByYm.keys).sorted()
-        if (common.size < 2) return null
+        val fByEnd = fRoll.points.associateBy { it.endDate }
+        val bByEnd = bRoll.points.associateBy { it.endDate }
+        val commonEnds = fByEnd.keys.intersect(bByEnd.keys).sorted()
+        if (commonEnds.size < 2) return null
 
         var outperf = 0
         var upTotal = 0
@@ -535,23 +615,23 @@ object FinanceMath {
         var downTotal = 0
         var downBeat = 0
 
-        for (ym in common) {
-            val fRet = fByYm[ym]!!.returnPercent
-            val bRet = bByYm[ym]!!.returnPercent
+        for (endDate in commonEnds) {
+            val fRet = fByEnd.getValue(endDate).returnPercent
+            val bRet = bByEnd.getValue(endDate).returnPercent
             if (fRet >= bRet) outperf++
             if (bRet >= 0.0) {
                 upTotal++
-                if (fRet > bRet) upBeat++
+                if (fRet >= bRet) upBeat++
             } else {
                 downTotal++
-                if (fRet > bRet) downBeat++
+                if (fRet >= bRet) downBeat++
             }
         }
 
-        val total = common.size.toDouble()
+        val total = commonEnds.size.toDouble()
         return FreefincalConsistencyResult(
             window = window,
-            totalWindows = common.size,
+            totalWindows = commonEnds.size,
             returnOutperformanceConsistencyPct = (outperf / total) * 100.0,
             upsideWindows = upTotal,
             upsidePerformanceConsistencyPct = if (upTotal > 0) (upBeat / upTotal.toDouble()) * 100.0 else null,
@@ -901,17 +981,23 @@ object FinanceMath {
     }
 
     /**
-     * Returns (1-based rank, total peers, Top X% rounded up) where rank 1 = highest return.
+     * Returns (1-based rank, total funds, Top X% rounded up) where rank 1 = highest return.
+     *
+     * [allValues] must contain one value per fund in the comparison universe, including
+     * [targetValue] when the target is rankable. Ties (within 1e-9) use modified competition
+     * ranking: all tied funds share the worst (last) rank of the tied group, so a crowd of
+     * identical returns cannot all appear as "Top 1%". Top X% = ceil(rank / total * 100).
      */
     fun computeRankAndTopPercent(targetValue: Double?, allValues: List<Double>): Triple<Int?, Int, Int?> {
         if (targetValue == null || allValues.isEmpty()) return Triple(null, allValues.size, null)
-        val sortedDesc = allValues.sortedDescending()
-        val betterCount = sortedDesc.count { it > targetValue + 1e-9 }
-        val rank = betterCount + 1
-        val topPct = ((rank.toDouble() / sortedDesc.size.toDouble()) * 100.0).let {
+        val betterCount = allValues.count { it > targetValue + 1e-9 }
+        val tiedCount = allValues.count { abs(it - targetValue) <= 1e-9 }
+        val rank = if (tiedCount > 0) betterCount + tiedCount else betterCount + 1
+        val total = allValues.size
+        val topPct = ((rank.toDouble() / total.toDouble()) * 100.0).let {
             kotlin.math.ceil(it).toInt().coerceIn(1, 100)
         }
-        return Triple(rank, sortedDesc.size, topPct)
+        return Triple(rank, total, topPct)
     }
 
     /**

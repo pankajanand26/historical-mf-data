@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.pankajanand.historicalmf.domain.DbStats
+import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.ParsedNavRecord
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
@@ -75,6 +76,7 @@ internal val DATABASE_SCHEMA_SQL: List<String> = listOf(
     "CREATE INDEX IF NOT EXISTS idx_scheme_isin_p ON scheme_data(isin_payout)",
     "CREATE INDEX IF NOT EXISTS idx_scheme_isin_r ON scheme_data(isin_reinvestment)",
     "CREATE INDEX IF NOT EXISTS idx_nav_code_date ON nav_data(scheme_code, date)",
+    "CREATE INDEX IF NOT EXISTS idx_nav_code_month_date ON nav_data(scheme_code, substr(date, 1, 7), date, nav)",
     "CREATE INDEX IF NOT EXISTS idx_tx_scheme ON portfolio_transactions(scheme_code, date)"
 )
 
@@ -151,40 +153,6 @@ class MfDatabaseHelper(private val context: Context) :
             schemeStmt.close()
             navStmt.close()
         }
-    }
-
-    fun upsertNavHistoryForScheme(schemeCode: Int, points: List<NavPoint>, schemeName: String? = null, amc: String? = null, category: String? = null) {
-        if (points.isEmpty()) return
-        val db = writableDatabase
-        val navStmt = db.compileStatement(
-            "INSERT OR REPLACE INTO nav_data (scheme_code, date, nav) VALUES (?, ?, ?)"
-        )
-        db.beginTransaction()
-        try {
-            if (!schemeName.isNullOrBlank()) {
-                val cv = ContentValues().apply {
-                    put("scheme_code", schemeCode)
-                    put("scheme_name", schemeName)
-                    put("amc", amc.orEmpty())
-                    put("category", category.orEmpty())
-                    put("plan", AmfiCsvParser.classifyPlan("", schemeName))
-                    put("option_type", AmfiCsvParser.classifyOption("", schemeName))
-                }
-                db.insertWithOnConflict("scheme_data", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
-            }
-            for (p in points) {
-                navStmt.clearBindings()
-                navStmt.bindLong(1, schemeCode.toLong())
-                navStmt.bindString(2, p.date.toString())
-                navStmt.bindDouble(3, p.nav)
-                navStmt.execute()
-            }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-            navStmt.close()
-        }
-        refreshLatestNavForSchemes(setOf(schemeCode))
     }
 
     fun refreshLatestNavForAllSchemes() {
@@ -376,6 +344,63 @@ class MfDatabaseHelper(private val context: Context) :
             }
             list
         }
+    }
+
+    /**
+     * Month-end (last positive NAV per calendar month) histories for [schemeCodes], fetched in
+     * batches via one grouped SQL query per batch instead of one full-history query per scheme.
+     */
+    fun getMonthEndNavHistories(schemeCodes: List<Int>): Map<Int, List<NavPoint>> {
+        if (schemeCodes.isEmpty()) return emptyMap()
+        val out = HashMap<Int, List<NavPoint>>()
+        for (chunk in schemeCodes.distinct().chunked(PEER_NAV_BATCH_SIZE)) {
+            val (sql, args) = buildMonthEndNavHistoriesQuery(chunk)
+            out.putAll(queryNavPointsGrouped(sql, args))
+        }
+        return out
+    }
+
+    /**
+     * Sparse peer histories containing only the exact [commonEnd] NAV and NAVs in the
+     * 1Y/3Y/5Y baseline tolerance windows, sufficient to compute aligned peer returns.
+     */
+    fun getNavHistoriesForPeerReturns(
+        schemeCodes: List<Int>,
+        commonEnd: LocalDate
+    ): Map<Int, List<NavPoint>> {
+        if (schemeCodes.isEmpty()) return emptyMap()
+        val out = HashMap<Int, List<NavPoint>>()
+        for (chunk in schemeCodes.distinct().chunked(PEER_NAV_BATCH_SIZE)) {
+            val (sql, args) = buildPeerReturnWindowsQuery(
+                schemeCodes = chunk,
+                commonEnd = commonEnd,
+                toleranceDays = FinanceMath.MAX_PERIOD_BASELINE_STALENESS_DAYS
+            )
+            out.putAll(queryNavPointsGrouped(sql, args))
+        }
+        return out
+    }
+
+    private fun queryNavPointsGrouped(
+        sql: String,
+        args: Array<String>
+    ): Map<Int, List<NavPoint>> {
+        val grouped = LinkedHashMap<Int, MutableList<NavPoint>>()
+        readableDatabase.rawQuery(sql, args).use { cursor ->
+            while (cursor.moveToNext()) {
+                val code = cursor.getInt(0)
+                val date = try {
+                    LocalDate.parse(cursor.getString(1))
+                } catch (_: Exception) {
+                    continue
+                }
+                val nav = cursor.getDouble(2)
+                if (nav > 0.0 && !nav.isNaN() && !nav.isInfinite()) {
+                    grouped.getOrPut(code) { ArrayList() }.add(NavPoint(date, nav))
+                }
+            }
+        }
+        return grouped
     }
 
     fun getNavOnOrAfterDate(schemeCode: Int, date: LocalDate): Pair<LocalDate, Double>? {
@@ -794,36 +819,6 @@ class MfDatabaseHelper(private val context: Context) :
         }
     }
 
-    fun getSchemesWithMinHistoryInCategory(
-        category: String,
-        optionType: String,
-        plan: String,
-        minPoints: Int = 5,
-        limit: Int = 80
-    ): List<Scheme> {
-        val db = readableDatabase
-        val sql = """
-            SELECT s.scheme_code, s.scheme_name, s.amc, s.category, s.plan, s.option_type,
-                   s.isin_payout, s.isin_reinvestment, s.latest_nav, s.latest_date, s.prev_nav,
-                   CASE WHEN w.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_watch,
-                   CASE WHEN c.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_comp
-            FROM scheme_data s
-            INNER JOIN (
-                SELECT scheme_code, COUNT(*) AS cnt FROM nav_data GROUP BY scheme_code HAVING cnt >= $minPoints
-            ) nc ON nc.scheme_code = s.scheme_code
-            LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
-            LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
-            WHERE s.category = ? AND s.option_type = ? AND s.plan = ?
-            ORDER BY nc.cnt DESC
-            LIMIT $limit
-        """.trimIndent()
-        return db.rawQuery(sql, arrayOf(category, optionType, plan)).use { cursor ->
-            val list = mutableListOf<Scheme>()
-            while (cursor.moveToNext()) list.add(readScheme(cursor))
-            list
-        }
-    }
-
     fun getNavCountsByScheme(): Map<Int, Int> {
         val db = readableDatabase
         val map = HashMap<Int, Int>()
@@ -839,28 +834,11 @@ class MfDatabaseHelper(private val context: Context) :
         rawCategories: List<String>,
         optionType: String,
         plan: String,
-        minPoints: Int = 5,
-        limit: Int = 200
+        minPoints: Int = 5
     ): List<Scheme> {
         if (rawCategories.isEmpty()) return emptyList()
         val db = readableDatabase
-        val placeholders = rawCategories.joinToString(",") { "?" }
-        val sql = """
-            SELECT s.scheme_code, s.scheme_name, s.amc, s.category, s.plan, s.option_type,
-                   s.isin_payout, s.isin_reinvestment, s.latest_nav, s.latest_date, s.prev_nav,
-                   CASE WHEN w.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_watch,
-                   CASE WHEN c.scheme_code IS NOT NULL THEN 1 ELSE 0 END AS is_comp
-            FROM scheme_data s
-            INNER JOIN (
-                SELECT scheme_code, COUNT(*) AS cnt FROM nav_data GROUP BY scheme_code HAVING cnt >= $minPoints
-            ) nc ON nc.scheme_code = s.scheme_code
-            LEFT JOIN watchlist w ON w.scheme_code = s.scheme_code
-            LEFT JOIN compare_list c ON c.scheme_code = s.scheme_code
-            WHERE s.category IN ($placeholders) AND s.option_type = ? AND s.plan = ?
-            ORDER BY nc.cnt DESC
-            LIMIT $limit
-        """.trimIndent()
-        val args = (rawCategories + listOf(optionType, plan)).toTypedArray()
+        val (sql, args) = buildCategoryPeerSchemesQuery(rawCategories, optionType, plan, minPoints)
         return db.rawQuery(sql, args).use { cursor ->
             val list = mutableListOf<Scheme>()
             while (cursor.moveToNext()) list.add(readScheme(cursor))
@@ -869,8 +847,9 @@ class MfDatabaseHelper(private val context: Context) :
     }
 
     companion object {
+        private const val PEER_NAV_BATCH_SIZE = 200
         const val DB_NAME = "mf_explorer.db"
-        const val DB_VERSION = 4
+        const val DB_VERSION = 5
         const val META_LAST_SYNC = "last_sync_time"
         const val META_DATA_SOURCE = "data_source"
         const val META_SEED_LOADED = "seed_loaded"

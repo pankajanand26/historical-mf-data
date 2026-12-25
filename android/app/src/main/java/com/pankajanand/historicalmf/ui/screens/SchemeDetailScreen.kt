@@ -501,7 +501,7 @@ fun SchemeDetailScreen(
                         ) {
                             Text("Category Peer Ranking", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "${pr.totalPeers} peers",
+                                "${pr.totalPeers} aligned funds",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -516,6 +516,11 @@ fun SchemeDetailScreen(
                             PeerRankTile("3Y Rank", pr.rank3Y, pr.total3Y, pr.topPercent3Y, pr.categoryAvg3Y, Modifier.weight(1f))
                             PeerRankTile("5Y Rank", pr.rank5Y, pr.total5Y, pr.topPercent5Y, pr.categoryAvg5Y, Modifier.weight(1f))
                         }
+                        Text(
+                            "Per-period counts differ when a peer lacks that history; averages exclude this fund; ties share the worst tied rank.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -794,7 +799,11 @@ private fun PeerRankTile(
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(2.dp))
         Text(
-            if (rank != null) "#$rank / $total" else "—",
+            when {
+                rank != null -> "#$rank / $total"
+                total > 0 -> "— / $total"
+                else -> "—"
+            },
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold
         )
@@ -1376,7 +1385,7 @@ private fun FreefincalCaptureCard(
             }
 
             Text(
-                "Uses exact freefincal monthly CAGR methodology: consecutive aligned months; Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100; DCR = Fund/Bench × 100; Capture Ratio = UCR/DCR (N/M when DCR ≤ 0). Index-fund NAVs proxy for TRI (AMFI data only).",
+                "Uses exact freefincal monthly CAGR methodology: consecutive aligned months; Upside/Downside CAGR = (∏(1+r))^(12/N) − 1 across benchmark up (r≥0) and down (r<0) months; UCR = Fund/Bench × 100; DCR = Fund/Bench × 100; Capture Ratio = UCR/DCR (N/M when DCR ≤ 0). Index-fund NAVs proxy for TRI (AMFI data only). Rolling Consistency compares rolling windows on exact common NAV dates; ties (fund ≥ benchmark) count as consistent in every metric.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -1,6 +1,9 @@
 package com.pankajanand.historicalmf
 
 import com.pankajanand.historicalmf.data.DATABASE_SCHEMA_SQL
+import com.pankajanand.historicalmf.data.buildCategoryPeerSchemesQuery
+import com.pankajanand.historicalmf.data.buildMonthEndNavHistoriesQuery
+import com.pankajanand.historicalmf.data.buildPeerReturnWindowsQuery
 import com.pankajanand.historicalmf.data.buildPickerSchemeFilter
 import com.pankajanand.historicalmf.data.buildSchemeCountQuery
 import com.pankajanand.historicalmf.data.buildSchemeSearchQuery
@@ -230,15 +233,103 @@ class SchemeFilterSqlExecutionTest {
         assertEquals(listOf("7", "4", "1", "3", "6", "2", "5"), ascNav[1].rows.map { it[0] })
     }
 
+    @Test
+    fun categoryPeerQueryReturnsAllPeersWithoutTruncation() {
+        val rawCategory = "Open Ended Schemes ( Equity Scheme - Flexi Cap Fund )"
+        val extraSql = buildList {
+            for (i in 1..130) {
+                val code = 5000 + i
+                add(
+                    "INSERT INTO scheme_data (scheme_code, scheme_name, amc, category, plan, option_type, latest_nav, prev_nav) " +
+                        "VALUES ($code, 'Peer Fund $i', 'Peer AMC', ${sqlLiteral(rawCategory)}, 'Direct', 'Growth', 10.0, 9.0)"
+                )
+                for (day in 1..5) {
+                    add("INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '${LocalDate.of(2025, 1, day)}', 10.0)")
+                }
+            }
+        }
+        val query = buildCategoryPeerSchemesQuery(
+            rawCategories = listOf(rawCategory),
+            optionType = "Growth",
+            plan = "Direct",
+            minPoints = 5
+        )
+
+        val results = querySqlite(listOf(query), extraSql)
+
+        assertEquals(130, results[0].rows.size)
+    }
+
+    @Test
+    fun monthEndNavHistoriesQueryReturnsOnlyLastPositiveNavPerMonth() {
+        val code = 6001
+        val extraSql = buildList {
+            for (date in listOf("2024-12-31", "2025-01-05", "2025-01-20", "2025-02-27")) {
+                add("INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '$date', 100.0)")
+            }
+            add("INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '2025-01-31', 0.0)")
+        }
+        val query = buildMonthEndNavHistoriesQuery(listOf(code))
+
+        val results = querySqlite(listOf(query), extraSql)
+
+        assertEquals(
+            listOf("2024-12-31", "2025-01-20", "2025-02-27"),
+            results[0].rows.map { it[1] }
+        )
+    }
+
+    @Test
+    fun peerReturnWindowsQueryReturnsOnlyCommonEndAndBaselineCandidateRows() {
+        val code = 6002
+        val rows = listOf(
+            "2019-12-01" to 100.0, // before 5Y ±45d window
+            "2019-12-31" to 101.0, // inside 5Y window
+            "2020-01-31" to 102.0, // exact 5Y target
+            "2022-01-15" to 103.0, // inside 3Y window
+            "2022-06-15" to 104.0, // between windows
+            "2023-12-16" to 104.5, // one day before 1Y window (target 2024-01-31 minus 45d)
+            "2023-12-17" to 104.6, // exact 1Y window start
+            "2024-01-31" to 105.0, // exact 1Y target
+            "2024-02-01" to 0.0, // non-positive ignored
+            "2024-03-10" to 106.0, // inside 1Y window
+            "2024-03-16" to 106.5, // exact 1Y window end (target plus 45d)
+            "2024-03-17" to 106.6, // one day after 1Y window
+            "2024-04-01" to 107.0, // after 1Y ±45d window
+            "2025-01-31" to 108.0 // exact common end
+        )
+        val extraSql = rows.map { (date, nav) ->
+            "INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '$date', $nav)"
+        }
+        val query = buildPeerReturnWindowsQuery(
+            schemeCodes = listOf(code),
+            commonEnd = LocalDate.of(2025, 1, 31),
+            toleranceDays = 45L
+        )
+
+        val results = querySqlite(listOf(query), extraSql)
+
+        assertEquals(
+            listOf(
+                "2019-12-31", "2020-01-31", "2022-01-15", "2023-12-17",
+                "2024-01-31", "2024-03-10", "2024-03-16", "2025-01-31"
+            ),
+            results[0].rows.map { it[1] }
+        )
+    }
+
     private fun b64(value: String): String =
         Base64.getEncoder().encodeToString(value.toByteArray(Charsets.UTF_8))
 
     private fun unb64(value: String): String =
         String(Base64.getDecoder().decode(value), Charsets.UTF_8).removePrefix("V")
 
-    private fun querySqlite(queries: List<Pair<String, Array<String>>>): List<SqlResult> {
+    private fun querySqlite(
+        queries: List<Pair<String, Array<String>>>,
+        extraSeedSql: List<String> = emptyList()
+    ): List<SqlResult> {
         val payload = buildString {
-            for (sql in DATABASE_SCHEMA_SQL + seedSql) appendLine("E\t${b64(sql)}")
+            for (sql in DATABASE_SCHEMA_SQL + seedSql + extraSeedSql) appendLine("E\t${b64(sql)}")
             for ((sql, args) in queries) {
                 append("Q\t${b64(sql)}")
                 for (arg in args) append("\t${b64(arg)}")
