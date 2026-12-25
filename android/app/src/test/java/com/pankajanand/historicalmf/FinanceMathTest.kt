@@ -1702,6 +1702,43 @@ class FinanceMathTest {
     }
 
     @Test
+    fun freefincalUlcerScoreToleratesMonthEndOffsetInCutoffMonth() {
+        val fundDates = listOf(
+            LocalDate.of(2024, 1, 31),
+            LocalDate.of(2024, 2, 29),
+            LocalDate.of(2024, 3, 31),
+            LocalDate.of(2024, 4, 30),
+            LocalDate.of(2024, 5, 31),
+            LocalDate.of(2024, 6, 30)
+        )
+        // Benchmark's March (cutoff month for the 3-month request) ends a day earlier.
+        val benchDates = listOf(
+            LocalDate.of(2024, 1, 31),
+            LocalDate.of(2024, 2, 29),
+            LocalDate.of(2024, 3, 30),
+            LocalDate.of(2024, 4, 30),
+            LocalDate.of(2024, 5, 31),
+            LocalDate.of(2024, 6, 30)
+        )
+        val fundNavs = listOf(100.0, 102.0, 104.0, 106.0, 108.0, 110.0)
+        val benchNavs = listOf(100.0, 100.0, 100.0, 90.0, 85.0, 80.0)
+        val fund = fundDates.zip(fundNavs) { date, nav -> NavPoint(date, nav) }
+        val bench = benchDates.zip(benchNavs) { date, nav -> NavPoint(date, nav) }
+
+        val score = FinanceMath.calculateFreefincalUlcerScore(
+            fund,
+            bench,
+            periodMonths = 3
+        )
+
+        assertNotNull(score)
+        assertEquals(3, score!!.totalPeriods)
+        assertEquals(100.0, score.ulcerScorePct, 1e-4)
+        assertEquals(0.0, score.fundAvgUlcer90d, 1e-6)
+        assertTrue(score.benchAvgUlcer90d > 0.0)
+    }
+
+    @Test
     fun categoryAverageOverlayAlignsToMonthEndsWithoutLookAheadBase() {
         // Target starts 2024-01-31; the peer's January NAV is a day earlier (last trading day).
         // A ±45-day base search skips that point and looks ahead to the February NAV.

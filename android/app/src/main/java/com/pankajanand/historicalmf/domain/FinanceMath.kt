@@ -587,17 +587,22 @@ object FinanceMath {
 
         val fMonthEnd = lastNavByYearMonth(fundHistory)
         val bMonthEnd = lastNavByYearMonth(benchmarkHistory)
-        // A common month-end date means both series' last NAV for that month falls on the same day.
-        val rawCommonMonths = fMonthEnd.keys
-            .intersect(bMonthEnd.keys)
-            .filter { fMonthEnd.getValue(it).date == bMonthEnd.getValue(it).date }
-            .sorted()
+        val rawCommonMonths = fMonthEnd.keys.intersect(bMonthEnd.keys).sorted()
         val requestedRawMonths = filterCommonMonthsForPeriod(rawCommonMonths, periodMonths)
             ?: return null
         val requestedSet = requestedRawMonths.toSet()
+        // A common month-end date means both series' last NAV for that month falls on the same
+        // day. Period coverage is checked on YearMonths above (matching capture); mismatched
+        // month-end dates inside the window are simply not paired, rather than nulling the
+        // whole requested period when the offset falls in the cutoff or last month.
+        val commonMonthEndDates = rawCommonMonths
+            .filter { fMonthEnd.getValue(it).date == bMonthEnd.getValue(it).date }
+            .map { fMonthEnd.getValue(it).date }
+            .toSet()
         val fMap = rolling90dByMonthEnd(fundHistory)
         val bMap = rolling90dByMonthEnd(benchmarkHistory)
         val filteredDates = fMap.keys.intersect(bMap.keys)
+            .intersect(commonMonthEndDates)
             .filter { YearMonth.from(it) in requestedSet }
             .sorted()
         if (filteredDates.size < 3) return null
