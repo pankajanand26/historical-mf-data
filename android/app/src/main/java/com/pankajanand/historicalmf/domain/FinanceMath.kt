@@ -543,8 +543,14 @@ object FinanceMath {
     }
 
     /**
-     * Computes running 90-day Ulcer Index (per freefincal Oct 2025 article) aligned by YearMonth
-     * between fund and benchmark, returning the % of periods where fund UI < benchmark UI.
+     * Computes running 90-day Ulcer Index (per freefincal Oct 2025 article) aligned to common
+     * month-end dates between fund and benchmark, returning the % of comparable stress periods
+     * where fund UI < benchmark UI.
+     *
+     * All-zero-drawdown ties are skipped because there is no stress to compare. Returns null
+     * when the requested window is not covered, fewer than three aligned months exist, or no
+     * comparable stress periods remain. Reported averages use the same comparable period count
+     * as [FreefincalUlcerScoreResult.totalPeriods].
      */
     fun calculateFreefincalUlcerScore(
         fundHistory: List<NavPoint>,
@@ -552,10 +558,10 @@ object FinanceMath {
         periodMonths: Long? = null,
         lookbackDays: Long = 90L
     ): FreefincalUlcerScoreResult? {
-        fun rolling90dByMonth(raw: List<NavPoint>): Map<java.time.YearMonth, Double> {
+        fun rolling90dByMonthEnd(raw: List<NavPoint>): Map<LocalDate, Double> {
             val pts = raw.filter { it.nav > 0.0 }.sortedBy { it.date }.distinctBy { it.date }
             if (pts.size < 3) return emptyMap()
-            val out = LinkedHashMap<java.time.YearMonth, Double>()
+            val lastByMonth = LinkedHashMap<YearMonth, Pair<LocalDate, Double>>()
             var left = 0
             for (right in pts.indices) {
                 val endDate = pts[right].date
@@ -573,44 +579,48 @@ object FinanceMath {
                     count++
                 }
                 if (count >= 2) {
-                    out[java.time.YearMonth.from(endDate)] = sqrt(sumSq / count.toDouble())
+                    lastByMonth[YearMonth.from(endDate)] = endDate to sqrt(sumSq / count.toDouble())
                 }
             }
-            return out
+            return lastByMonth.values.associate { it.first to it.second }
         }
 
-        val fMap = rolling90dByMonth(fundHistory)
-        val bMap = rolling90dByMonth(benchmarkHistory)
-        val rawCommonMonths = lastNavByYearMonth(fundHistory).keys
-            .intersect(lastNavByYearMonth(benchmarkHistory).keys)
+        val fMonthEnd = lastNavByYearMonth(fundHistory)
+        val bMonthEnd = lastNavByYearMonth(benchmarkHistory)
+        // A common month-end date means both series' last NAV for that month falls on the same day.
+        val rawCommonMonths = fMonthEnd.keys
+            .intersect(bMonthEnd.keys)
+            .filter { fMonthEnd.getValue(it).date == bMonthEnd.getValue(it).date }
             .sorted()
         val requestedRawMonths = filterCommonMonthsForPeriod(rawCommonMonths, periodMonths)
             ?: return null
         val requestedSet = requestedRawMonths.toSet()
-        val filtered = fMap.keys.intersect(bMap.keys)
-            .filter { it in requestedSet }
+        val fMap = rolling90dByMonthEnd(fundHistory)
+        val bMap = rolling90dByMonthEnd(benchmarkHistory)
+        val filteredDates = fMap.keys.intersect(bMap.keys)
+            .filter { YearMonth.from(it) in requestedSet }
             .sorted()
-        if (filtered.size < 3) return null
+        if (filteredDates.size < 3) return null
 
         var beatCount = 0
         var comparableCount = 0
         var fSum = 0.0
         var bSum = 0.0
-        for (ym in filtered) {
-            val fUi = fMap[ym]!!
-            val bUi = bMap[ym]!!
-            fSum += fUi
-            bSum += bUi
+        for (date in filteredDates) {
+            val fUi = fMap.getValue(date)
+            val bUi = bMap.getValue(date)
             // Skip zero-drawdown ties where neither fund nor benchmark experienced any stress
             if (fUi < 1e-6 && bUi < 1e-6) continue
             comparableCount++
+            fSum += fUi
+            bSum += bUi
             if (fUi < bUi) beatCount++
         }
-        val n = filtered.size.toDouble()
-        val scorePct = if (comparableCount > 0) (beatCount / comparableCount.toDouble()) * 100.0 else 0.0
+        if (comparableCount == 0) return null
+        val n = comparableCount.toDouble()
         return FreefincalUlcerScoreResult(
-            totalPeriods = if (comparableCount > 0) comparableCount else filtered.size,
-            ulcerScorePct = scorePct,
+            totalPeriods = comparableCount,
+            ulcerScorePct = (beatCount / n) * 100.0,
             fundAvgUlcer90d = fSum / n,
             benchAvgUlcer90d = bSum / n
         )

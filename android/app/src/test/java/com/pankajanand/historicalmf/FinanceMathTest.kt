@@ -1639,6 +1639,69 @@ class FinanceMathTest {
     }
 
     @Test
+    fun freefincalUlcerScoreReturnsNullWhenEveryPeriodIsAZeroDrawdownTie() {
+        val start = LocalDate.of(2024, 1, 31)
+        val smoothFund = (0..18).map { m -> NavPoint(start.plusMonths(m.toLong()), 100.0 + m * 2.0) }
+        val smoothBench = (0..18).map { m -> NavPoint(start.plusMonths(m.toLong()), 200.0 + m * 3.0) }
+
+        val score = FinanceMath.calculateFreefincalUlcerScore(smoothFund, smoothBench)
+
+        assertNull(score)
+    }
+
+    @Test
+    fun freefincalUlcerScoreAveragesAndCountUseOnlyComparableStressPeriods() {
+        val start = LocalDate.of(2024, 1, 31)
+        val fund = (0..5).map { m -> NavPoint(start.plusMonths(m.toLong()), 100.0 + m * 2.0) }
+        val benchNavs = listOf(100.0, 100.0, 100.0, 100.0, 90.0, 80.0)
+        val bench = benchNavs.mapIndexed { m, nav -> NavPoint(start.plusMonths(m.toLong()), nav) }
+
+        val score = FinanceMath.calculateFreefincalUlcerScore(fund, bench)
+
+        assertNotNull(score)
+        // Months with zero drawdown in both series are excluded from count and averages.
+        assertEquals(2, score!!.totalPeriods)
+        assertEquals(100.0, score.ulcerScorePct, 1e-4)
+        assertEquals(0.0, score.fundAvgUlcer90d, 1e-6)
+        val expectedBenchAvg = (kotlin.math.sqrt(100.0 / 3.0) + kotlin.math.sqrt(500.0 / 3.0)) / 2.0
+        assertEquals(expectedBenchAvg, score.benchAvgUlcer90d, 1e-4)
+    }
+
+    @Test
+    fun freefincalUlcerScoreOnlyPairsCommonMonthEndDates() {
+        val fundDates = listOf(
+            LocalDate.of(2024, 1, 31),
+            LocalDate.of(2024, 2, 29),
+            LocalDate.of(2024, 3, 31),
+            LocalDate.of(2024, 4, 30),
+            LocalDate.of(2024, 5, 31),
+            LocalDate.of(2024, 6, 30)
+        )
+        // Benchmark's February month-end is one day earlier, so February must not pair.
+        val benchDates = listOf(
+            LocalDate.of(2024, 1, 31),
+            LocalDate.of(2024, 2, 28),
+            LocalDate.of(2024, 3, 31),
+            LocalDate.of(2024, 4, 30),
+            LocalDate.of(2024, 5, 31),
+            LocalDate.of(2024, 6, 30)
+        )
+        val fundNavs = listOf(100.0, 102.0, 104.0, 106.0, 108.0, 110.0)
+        val benchNavs = listOf(100.0, 90.0, 100.0, 105.0, 110.0, 120.0)
+        val fund = fundDates.zip(fundNavs) { date, nav -> NavPoint(date, nav) }
+        val bench = benchDates.zip(benchNavs) { date, nav -> NavPoint(date, nav) }
+
+        val score = FinanceMath.calculateFreefincalUlcerScore(fund, bench)
+
+        assertNotNull(score)
+        // Aligned dates: Mar 31 and Apr 30 have benchmark stress; May/Jun are zero ties.
+        assertEquals(2, score!!.totalPeriods)
+        assertEquals(100.0, score.ulcerScorePct, 1e-4)
+        val expectedBenchAvg = (kotlin.math.sqrt(100.0 / 3.0) + kotlin.math.sqrt(100.0 / 4.0)) / 2.0
+        assertEquals(expectedBenchAvg, score.benchAvgUlcer90d, 1e-4)
+    }
+
+    @Test
     fun categoryAverageOverlayAlignsToMonthEndsWithoutLookAheadBase() {
         // Target starts 2024-01-31; the peer's January NAV is a day earlier (last trading day).
         // A ±45-day base search skips that point and looks ahead to the February NAV.
