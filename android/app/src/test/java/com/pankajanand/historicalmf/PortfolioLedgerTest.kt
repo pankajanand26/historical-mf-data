@@ -289,7 +289,7 @@ class PortfolioLedgerTest {
     }
 
     @Test
-    fun addTransactionRejectsNonFiniteOrNonPositiveValues() {
+    fun addTransactionRejectsNonFiniteOrNonPositiveUnitsAndNav() {
         val store = FakePortfolioTransactionStore()
         val ledger = PortfolioLedger(store)
 
@@ -305,8 +305,20 @@ class PortfolioLedgerTest {
         assertRejected("Enter valid units.", tx(0, TxType.BUY, "2025-01-01", 1_000.0, 50.0, Double.NaN))
         assertRejected("Enter valid units.", tx(0, TxType.BUY, "2025-01-01", 1_000.0, 50.0, 0.0))
         assertRejected("Enter a valid NAV.", tx(0, TxType.BUY, "2025-01-01", 1_000.0, Double.POSITIVE_INFINITY, 20.0))
-        assertRejected("Enter a valid amount.", tx(0, TxType.BUY, "2025-01-01", Double.NaN, 50.0, 20.0))
+        assertRejected("Enter valid units or NAV.", tx(0, TxType.BUY, "2025-01-01", 1_000.0, 10.0, 1e308))
         assertTrue(store.transactions.isEmpty())
+    }
+
+    @Test
+    fun addTransactionDerivesAmountWhenEnteredAmountIsMissingOrInvalid() {
+        for (amount in listOf(0.0, Double.NaN, -5.0)) {
+            val store = FakePortfolioTransactionStore()
+            val ledger = PortfolioLedger(store)
+
+            ledger.addTransaction(tx(0, TxType.BUY, "2025-01-01", amount, 50.0, 20.0))
+
+            assertEquals(1_000.0, store.transactions.single().amount, 1e-9)
+        }
     }
 
     @Test
@@ -345,6 +357,33 @@ class PortfolioLedgerTest {
 
         assertEquals("Enter valid units.", error)
         assertEquals(1, store.transactions.size)
+    }
+
+    @Test
+    fun addTransactionStoresTradeAmountDerivedFromUnitsAndNav() {
+        val store = FakePortfolioTransactionStore()
+        val ledger = PortfolioLedger(store)
+
+        ledger.addTransaction(tx(0, TxType.BUY, "2025-01-01", 1_000.0, 30.0, 33.3333))
+
+        val stored = store.transactions.single()
+        assertEquals(33.3333, stored.units, 1e-9)
+        assertEquals(30.0, stored.nav, 1e-9)
+        assertEquals(33.3333 * 30.0, stored.amount, 1e-9)
+    }
+
+    @Test
+    fun addTransactionNormalizesSellAmountFromUnitsAndNav() {
+        val store = FakePortfolioTransactionStore(
+            listOf(tx(1, TxType.BUY, "2025-01-01", 10_000.0, 100.0, 100.0))
+        )
+        val ledger = PortfolioLedger(store)
+
+        ledger.addTransaction(tx(0, TxType.SELL, "2025-02-01", 6_100.0, 120.0, 50.0))
+
+        val stored = store.transactions.last()
+        assertEquals(TxType.SELL, stored.txType)
+        assertEquals(6_000.0, stored.amount, 1e-9)
     }
 
     @Test

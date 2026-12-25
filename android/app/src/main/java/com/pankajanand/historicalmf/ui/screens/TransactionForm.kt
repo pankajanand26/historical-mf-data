@@ -107,25 +107,41 @@ internal fun parseTransactionForm(
             }
         }
         else -> {
-            val units = enteredUnits
-                ?: if (amount != null && nav != null && nav > 0) amount / nav else null
+            // (units, nav) is authoritative; amount is optional and always derived as units * nav.
+            val units = when {
+                enteredUnits != null -> enteredUnits
+                amount != null && amount > 0 && nav != null && nav > 0 -> amount / nav
+                else -> null
+            }
             when {
                 nav == null || nav <= 0 -> TransactionFormResult.Invalid("Enter a valid NAV.")
-                amount == null || amount <= 0 -> TransactionFormResult.Invalid("Enter a valid amount.")
-                units == null || !units.isFinite() || units <= 0 ->
+                // enteredUnits comes from toFiniteDoubleOrNull(), so finiteness is guaranteed.
+                enteredUnits != null && enteredUnits <= 0 ->
                     TransactionFormResult.Invalid("Enter valid units.")
-                else -> TransactionFormResult.Valid(
-                    PortfolioTransaction(
-                        schemeCode = scheme.schemeCode,
-                        schemeName = scheme.schemeName,
-                        txType = txType,
-                        date = date,
-                        amount = amount,
-                        nav = nav,
-                        units = units,
-                        notes = notesText.trim()
-                    )
-                )
+                // NAV is valid here, so missing units means amount could not supply them.
+                units == null ->
+                    TransactionFormResult.Invalid("Enter a valid amount.")
+                !units.isFinite() || units <= 0 ->
+                    TransactionFormResult.Invalid("Enter valid units.")
+                else -> {
+                    val canonicalAmount = units * nav
+                    if (!canonicalAmount.isFinite() || canonicalAmount <= 0.0) {
+                        TransactionFormResult.Invalid("Enter valid units or NAV.")
+                    } else {
+                        TransactionFormResult.Valid(
+                            PortfolioTransaction(
+                                schemeCode = scheme.schemeCode,
+                                schemeName = scheme.schemeName,
+                                txType = txType,
+                                date = date,
+                                amount = canonicalAmount,
+                                nav = nav,
+                                units = units,
+                                notes = notesText.trim()
+                            )
+                        )
+                    }
+                }
             }
         }
     }

@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pankajanand.historicalmf.data.MfRepository
 import com.pankajanand.historicalmf.domain.DbStats
@@ -238,35 +239,49 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.Bottom
                             ) {
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         FinanceMath.formatInr(portfolio.currentValue, 2),
-                                        style = MaterialTheme.typography.headlineLarge
+                                        style = MaterialTheme.typography.headlineLarge,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        "Invested ${FinanceMath.formatInr(portfolio.totalInvested)}",
+                                        "Holdings cost ${FinanceMath.formatInr(portfolio.totalInvested)} · Net invested ${FinanceMath.formatInr(portfolio.netInvested)}",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Column(horizontalAlignment = Alignment.End) {
+                                Spacer(Modifier.width(8.dp))
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.End
+                                ) {
                                     Text(
                                         "${if (pos) "+" else ""}${FinanceMath.formatInr(portfolio.unrealizedPnl)} (${FinanceMath.formatPercent(portfolio.unrealizedPnlPercent)})",
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = if (pos) gainColor() else lossColor()
+                                        color = if (pos) gainColor() else lossColor(),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     portfolio.xirrPercent?.let {
                                         Text(
                                             "XIRR ${FinanceMath.formatPercent(it)}",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     if (portfolio.holdings.any { it.isKnownNonGrowth }) {
                                         Text(
                                             "excl. unrecorded IDCW payouts/bonus units",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }

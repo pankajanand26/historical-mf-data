@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.pankajanand.historicalmf.data.MfRepository
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.HoldingSummary
+import com.pankajanand.historicalmf.domain.PortfolioMath
 import com.pankajanand.historicalmf.domain.PortfolioSummary
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
 import com.pankajanand.historicalmf.domain.Scheme
@@ -300,44 +301,71 @@ private fun PortfolioHeroCard(summary: PortfolioSummary) {
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                HeroStat("Invested", FinanceMath.formatInr(summary.totalInvested))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 HeroStat(
-                    "Unrealized P&L",
-                    "${if (pnlPos) "+" else ""}${FinanceMath.formatInr(summary.unrealizedPnl)} (${FinanceMath.formatPercent(summary.unrealizedPnlPercent)})",
-                    valueColor = if (pnlPos) gainColor() else lossColor()
+                    "Holdings Cost",
+                    FinanceMath.formatInr(summary.totalInvested),
+                    modifier = Modifier.weight(1f)
+                )
+                HeroStat(
+                    "Net Invested",
+                    FinanceMath.formatInr(summary.netInvested),
+                    modifier = Modifier.weight(1f)
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                HeroStat(
+                    "Total P&L",
+                    "${if (summary.totalPnl >= 0) "+" else ""}${FinanceMath.formatInr(summary.totalPnl)}",
+                    valueColor = if (summary.totalPnl >= 0) gainColor() else lossColor(),
+                    modifier = Modifier.weight(1f)
+                )
+                HeroStat(
+                    "Unrealized P&L",
+                    "${if (pnlPos) "+" else ""}${FinanceMath.formatInr(summary.unrealizedPnl)} (${FinanceMath.formatPercent(summary.unrealizedPnlPercent)})",
+                    valueColor = if (pnlPos) gainColor() else lossColor(),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 HeroStat(
                     "XIRR",
                     summary.xirrPercent?.let { FinanceMath.formatPercent(it) } ?: "—",
-                    valueColor = if ((summary.xirrPercent ?: 0.0) >= 0) gainColor() else lossColor()
+                    valueColor = if ((summary.xirrPercent ?: 0.0) >= 0) gainColor() else lossColor(),
+                    modifier = Modifier.weight(1f)
                 )
                 HeroStat(
                     "1D Change",
                     "${if (summary.dayChangeValue >= 0) "+" else ""}${FinanceMath.formatInr(summary.dayChangeValue, 2)}",
-                    valueColor = if (summary.dayChangeValue >= 0) gainColor() else lossColor()
+                    valueColor = if (summary.dayChangeValue >= 0) gainColor() else lossColor(),
+                    modifier = Modifier.weight(1f)
                 )
                 if (summary.realizedPnl != 0.0) {
-                    HeroStat("Realized", FinanceMath.formatInr(summary.realizedPnl))
+                    HeroStat(
+                        "Realized",
+                        FinanceMath.formatInr(summary.realizedPnl),
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
             if (summary.dividendIncome > 0.0 || summary.bonusUnits > 0.0) {
                 Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (summary.dividendIncome > 0.0) {
                         HeroStat(
                             "Dividend Income",
                             FinanceMath.formatInr(summary.dividendIncome),
-                            valueColor = gainColor()
+                            valueColor = gainColor(),
+                            modifier = Modifier.weight(1f)
                         )
                     }
                     if (summary.bonusUnits > 0.0) {
                         HeroStat(
                             "Bonus Units",
-                            String.format("%.3f", summary.bonusUnits)
+                            String.format("%.3f", summary.bonusUnits),
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -358,11 +386,25 @@ private fun PortfolioHeroCard(summary: PortfolioSummary) {
 private fun HeroStat(
     label: String,
     value: String,
-    valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface
+    valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier
 ) {
-    Column {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = valueColor)
+    Column(modifier = modifier) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = valueColor,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -419,7 +461,7 @@ private fun HoldingCard(holding: HoldingSummary, onClick: () -> Unit) {
             }
             HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Invested ${FinanceMath.formatInr(holding.investedValue)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Cost ${FinanceMath.formatInr(holding.investedValue)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("NAV ${FinanceMath.formatNav(holding.latestNav)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     "XIRR ${holding.xirrPercent?.let { FinanceMath.formatPercent(it) } ?: "—"}",
@@ -466,7 +508,7 @@ private fun TransactionCard(tx: PortfolioTransaction, onDelete: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     TxType.BUY, TxType.SELL -> Text(
-                        "${FinanceMath.formatInr(tx.amount, 2)} · ${String.format("%.4f", tx.units)} units @ ${FinanceMath.formatNav(tx.nav)}",
+                        "${FinanceMath.formatInr(PortfolioMath.canonicalTradeAmount(tx), 2)} · ${String.format("%.4f", tx.units)} units @ ${FinanceMath.formatNav(tx.nav)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -641,6 +683,11 @@ private fun AddTransactionDialog(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                        Text(
+                            "Units and NAV are authoritative; Amount is calculated as Units × NAV.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 OutlinedTextField(

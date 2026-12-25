@@ -58,15 +58,18 @@ class PortfolioLedger(private val store: PortfolioTransactionStore) {
                 if (!tx.nav.isFinite() || tx.nav <= 0.0) {
                     throw IllegalArgumentException("Enter a valid NAV.")
                 }
-                if (!tx.amount.isFinite() || tx.amount <= 0.0) {
-                    throw IllegalArgumentException("Enter a valid amount.")
+                // Amount is derived from authoritative (units, nav); ignore any entered/stored amount.
+                val canonicalAmount = tx.units * tx.nav
+                if (!canonicalAmount.isFinite() || canonicalAmount <= 0.0) {
+                    throw IllegalArgumentException("Enter valid units or NAV.")
                 }
                 if (tx.txType == TxType.SELL) {
                     sellValidationMessage(store.getAllTransactions(), tx.schemeCode, tx.date, tx.units)?.let {
                         throw IllegalArgumentException(it)
                     }
                 }
-                tx
+                // (units, nav) is authoritative; derive amount so cost basis and valuation agree.
+                tx.copy(amount = canonicalAmount)
             }
         }
         val inserted = store.insertTransaction(normalized)

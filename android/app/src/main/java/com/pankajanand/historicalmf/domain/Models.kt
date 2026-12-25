@@ -402,11 +402,16 @@ data class AllocationSlice(
 )
 
 data class PortfolioSummary(
+    /** Cost basis of units currently held (not total capital ever deployed). */
     val totalInvested: Double = 0.0,
     val currentValue: Double = 0.0,
     val unrealizedPnl: Double = 0.0,
     val unrealizedPnlPercent: Double = 0.0,
     val realizedPnl: Double = 0.0,
+    /** Realized + unrealized P&L (dividend income is shown separately). */
+    val totalPnl: Double = 0.0,
+    /** Net capital contributed: all BUY costs minus valid SELL proceeds (excludes dividends). */
+    val netInvested: Double = 0.0,
     val dayChangeValue: Double = 0.0,
     val dayChangePercent: Double = 0.0,
     val xirrPercent: Double? = null,

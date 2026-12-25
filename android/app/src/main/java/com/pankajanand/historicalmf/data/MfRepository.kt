@@ -10,6 +10,7 @@ import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.GitHubReleaseInfo
 import com.pankajanand.historicalmf.domain.MarketSnapshot
 import com.pankajanand.historicalmf.domain.NavPoint
+import com.pankajanand.historicalmf.domain.PortfolioMath
 import com.pankajanand.historicalmf.domain.PortfolioSummary
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
 import com.pankajanand.historicalmf.domain.Scheme
@@ -572,8 +573,9 @@ class MfRepository(private val context: Context) {
         for (t in txs) {
             val safeName = t.schemeName.replace("\"", "\"\"")
             val safeNotes = t.notes.replace("\"", "\"\"")
+            val amount = PortfolioMath.canonicalTradeAmount(t)
             sb.appendLine(
-                "${t.id},${t.schemeCode},\"$safeName\",${t.txType.name},${t.date},${t.amount},${t.nav},${t.units},\"$safeNotes\""
+                "${t.id},${t.schemeCode},\"$safeName\",${t.txType.name},${t.date},$amount,${t.nav},${t.units},\"$safeNotes\""
             )
         }
         return sb.toString()

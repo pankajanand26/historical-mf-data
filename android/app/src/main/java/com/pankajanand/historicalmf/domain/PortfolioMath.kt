@@ -22,7 +22,9 @@ object PortfolioMath {
         val realizedPnl: Double,
         val cashFlows: List<CashFlow>,
         val dividendIncome: Double = 0.0,
-        val bonusUnits: Double = 0.0
+        val bonusUnits: Double = 0.0,
+        /** Net capital contributed to this scheme: BUY costs minus valid SELL proceeds. */
+        val netInvested: Double = 0.0
     )
 
     sealed interface SellValidation {
@@ -48,6 +50,7 @@ object PortfolioMath {
         var realizedPnl = 0.0
         var dividendIncome = 0.0
         var bonusUnits = 0.0
+        var netInvested = 0.0
         var seenBuy = false
         val cashFlows = mutableListOf<CashFlow>()
 
@@ -55,11 +58,13 @@ object PortfolioMath {
             when (tx.txType) {
                 TxType.BUY -> {
                     if (tx.units.isFinite() && tx.units > UNIT_EPSILON) seenBuy = true
+                    val tradeAmount = canonicalTradeAmount(tx)
                     val totalCostBefore = unitsHeld * avgCostNav
                     val newUnits = unitsHeld + tx.units
-                    avgCostNav = if (newUnits > 0.0) (totalCostBefore + tx.amount) / newUnits else 0.0
+                    avgCostNav = if (newUnits > 0.0) (totalCostBefore + tradeAmount) / newUnits else 0.0
                     unitsHeld = newUnits
-                    cashFlows.add(CashFlow(tx.date, -tx.amount))
+                    netInvested += tradeAmount
+                    cashFlows.add(CashFlow(tx.date, -tradeAmount))
                 }
                 TxType.DIVIDEND -> {
                     // A payout recorded before any BUY (or orphaned by deleting its BUY)
@@ -95,7 +100,9 @@ object PortfolioMath {
                         avgCostNav = 0.0
                     }
                     // Use the same canonical quantity as realized P&L for the cash flow.
-                    cashFlows.add(CashFlow(tx.date, sellUnits * tx.nav))
+                    val proceeds = sellUnits * tx.nav
+                    netInvested -= proceeds
+                    cashFlows.add(CashFlow(tx.date, proceeds))
                 }
             }
         }
@@ -106,8 +113,27 @@ object PortfolioMath {
             realizedPnl = realizedPnl,
             cashFlows = cashFlows,
             dividendIncome = dividendIncome,
-            bonusUnits = bonusUnits
+            bonusUnits = bonusUnits,
+            netInvested = netInvested
         )
+    }
+
+    /**
+     * (units, nav) is authoritative for BUY/SELL: the trade amount is always units * nav.
+     * This keeps cost basis, display, export and valuation on the same basis even for
+     * legacy rows whose stored amount drifted from units * nav. Other transaction types
+     * return their stored amount unchanged.
+     */
+    fun canonicalTradeAmount(tx: PortfolioTransaction): Double =
+        if (tx.txType == TxType.BUY || tx.txType == TxType.SELL) {
+            canonicalTradeAmount(tx.amount, tx.nav, tx.units)
+        } else {
+            tx.amount
+        }
+
+    private fun canonicalTradeAmount(amount: Double, nav: Double, units: Double): Double {
+        val canonical = units * nav
+        return if (canonical.isFinite() && canonical > 0.0) canonical else amount
     }
 
     /** Units held in [schemeCode] on [date] (inclusive), in canonical (date, id) order. */

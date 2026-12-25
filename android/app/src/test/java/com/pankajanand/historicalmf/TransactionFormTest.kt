@@ -73,6 +73,46 @@ class TransactionFormTest {
     }
 
     @Test
+    fun tradeAmountIsDerivedFromUnitsAndNav() {
+        val result = parse(amountText = "1000", navText = "30", unitsText = "33.3333")
+
+        assertTrue(result is TransactionFormResult.Valid)
+        val tx = (result as TransactionFormResult.Valid).transaction
+        assertEquals(33.3333, tx.units, 1e-9)
+        assertEquals(30.0, tx.nav, 1e-9)
+        assertEquals(33.3333 * 30.0, tx.amount, 1e-9)
+    }
+
+    @Test
+    fun blankOrZeroAmountIsDerivedWhenUnitsAndNavAreValid() {
+        for (amountText in listOf("", "0")) {
+            val result = parse(amountText = amountText, navText = "30", unitsText = "20")
+
+            assertTrue("amountText=$amountText was $result", result is TransactionFormResult.Valid)
+            val tx = (result as TransactionFormResult.Valid).transaction
+            assertEquals(20.0, tx.units, 1e-9)
+            assertEquals(30.0, tx.nav, 1e-9)
+            assertEquals(600.0, tx.amount, 1e-9)
+        }
+    }
+
+    @Test
+    fun garbageAmountTextIsIgnoredWhenUnitsAndNavAreValid() {
+        val result = parse(amountText = "not-an-amount", navText = "30", unitsText = "20")
+
+        assertTrue(result is TransactionFormResult.Valid)
+        assertEquals(600.0, (result as TransactionFormResult.Valid).transaction.amount, 1e-9)
+    }
+
+    @Test
+    fun overflowingUnitsTimesNavReportsUnitsOrNavMessage() {
+        assertInvalid(
+            "Enter valid units or NAV.",
+            parse(amountText = "1000", navText = "1e308", unitsText = "1e308")
+        )
+    }
+
+    @Test
     fun validFormBuildsTransactionWithTrimmedFields() {
         val result = parse(
             txType = TxType.SELL,

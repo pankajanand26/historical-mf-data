@@ -571,6 +571,40 @@ class PortfolioMathTest {
     }
 
     @Test
+    fun buyCostAndCashFlowUseUnitsTimesNavNotMismatchedAmount() {
+        val transactions = listOf(
+            tx(1, TxType.BUY, "2025-01-01", amount = 1_000.0, nav = 30.0, units = 33.3333)
+        )
+
+        val performance = PortfolioMath.computeSchemePerformance(transactions)
+        val canonical = 33.3333 * 30.0
+
+        assertEquals(30.0, performance.avgCostNav, 1e-9)
+        assertEquals(33.3333, performance.unitsHeld, 1e-9)
+        assertEquals(canonical, performance.netInvested, 1e-9)
+        assertEquals(
+            listOf(CashFlow(LocalDate.parse("2025-01-01"), -canonical)),
+            performance.cashFlows
+        )
+    }
+
+    @Test
+    fun canonicalTradeAmountAppliesOnlyToBuyAndSell() {
+        val buy = tx(1, TxType.BUY, "2025-01-01", amount = 1_000.0, nav = 30.0, units = 33.3333)
+        val sell = tx(2, TxType.SELL, "2025-02-01", amount = 6_100.0, nav = 120.0, units = 50.0)
+        val dividend = tx(3, TxType.DIVIDEND, "2025-03-01", amount = 500.0, nav = 0.0, units = 0.0)
+        val bonus = tx(4, TxType.BONUS, "2025-04-01", amount = 0.0, nav = 0.0, units = 25.0)
+
+        assertEquals(33.3333 * 30.0, PortfolioMath.canonicalTradeAmount(buy), 1e-9)
+        assertEquals(6_000.0, PortfolioMath.canonicalTradeAmount(sell), 1e-9)
+        assertEquals(500.0, PortfolioMath.canonicalTradeAmount(dividend), 1e-9)
+        assertEquals(0.0, PortfolioMath.canonicalTradeAmount(bonus), 1e-9)
+        // Degenerate trade falls back to stored amount rather than becoming zero/NaN.
+        val degenerate = tx(5, TxType.BUY, "2025-05-01", amount = 500.0, nav = 0.0, units = 10.0)
+        assertEquals(500.0, PortfolioMath.canonicalTradeAmount(degenerate), 1e-9)
+    }
+
+    @Test
     fun latestTradeNavIgnoresTrailingDividendAndBonusRows() {
         val transactions = listOf(
             tx(1, TxType.BUY, "2025-01-01", amount = 10_000.0, nav = 100.0, units = 100.0),

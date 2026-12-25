@@ -8,6 +8,7 @@ import com.pankajanand.historicalmf.domain.PortfolioMath
 import com.pankajanand.historicalmf.domain.PortfolioSummary
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
 import com.pankajanand.historicalmf.domain.Scheme
+import com.pankajanand.historicalmf.domain.TxType
 import java.time.LocalDate
 
 /**
@@ -28,6 +29,7 @@ internal fun buildPortfolioSummary(
     var totalRealized = 0.0
     var totalDividendIncome = 0.0
     var totalBonusUnits = 0.0
+    var totalNetInvested = 0.0
 
     for ((code, schemeTxs) in grouped) {
         val scheme = schemeForCode(code)
@@ -40,6 +42,7 @@ internal fun buildPortfolioSummary(
         totalRealized += realizedForScheme
         totalDividendIncome += performance.dividendIncome
         totalBonusUnits += performance.bonusUnits
+        totalNetInvested += performance.netInvested
 
         if (unitsHeld > PortfolioMath.UNIT_EPSILON) {
             val latestNav = scheme?.latestNav ?: PortfolioMath.latestTradeNav(schemeTxs) ?: 0.0
@@ -50,12 +53,23 @@ internal fun buildPortfolioSummary(
             val unrealizedPct = if (investedVal > 0) (unrealized / investedVal) * 100.0 else 0.0
             val dayChange = if (prevNav != null && prevNav > 0) unitsHeld * (latestNav - prevNav) else 0.0
 
-            val valuationDate = scheme?.latestDate?.let {
+            val parsedValuationDate = scheme?.latestDate?.let {
                 try { LocalDate.parse(it) } catch (_: Exception) { today }
             } ?: today
+            // A stale local NAV (e.g. a BUY recorded after the last sync) must not date the
+            // terminal value before the latest unit-changing transaction it values.
+            // DIVIDENDs change no units, so a late payout must not extend the horizon.
+            val lastUnitChangeDate = schemeTxs
+                .filter { it.txType == TxType.BUY || it.txType == TxType.SELL || it.txType == TxType.BONUS }
+                .maxOfOrNull { it.date } ?: parsedValuationDate
+            val valuationDate = maxOf(parsedValuationDate, lastUnitChangeDate)
 
-            val flowsWithCurrent = performance.cashFlows + CashFlow(valuationDate, currentVal)
+            val terminalFlow = CashFlow(valuationDate, currentVal)
+            val flowsWithCurrent = performance.cashFlows + terminalFlow
             val xirr = FinanceMath.calculateXirr(flowsWithCurrent)
+            // Value every holding on its own latest NAV date so portfolio XIRR uses the
+            // same terminal date(s) as holding XIRR instead of inventing a today valuation.
+            portfolioCashFlows.add(terminalFlow)
 
             holdings.add(
                 HoldingSummary(
@@ -91,12 +105,7 @@ internal fun buildPortfolioSummary(
     val prevTotalVal = totalCurrent - totalDayChange
     val totalDayChangePct = if (prevTotalVal > 0) (totalDayChange / prevTotalVal) * 100.0 else 0.0
 
-    val allFlowsWithCurrent = if (totalCurrent > 0) {
-        portfolioCashFlows + CashFlow(today, totalCurrent)
-    } else {
-        portfolioCashFlows
-    }
-    val portfolioXirr = FinanceMath.calculateXirr(allFlowsWithCurrent)
+    val portfolioXirr = FinanceMath.calculateXirr(portfolioCashFlows)
 
     return PortfolioSummary(
         totalInvested = totalInvested,
@@ -104,6 +113,8 @@ internal fun buildPortfolioSummary(
         unrealizedPnl = totalUnrealized,
         unrealizedPnlPercent = totalUnrealizedPct,
         realizedPnl = totalRealized,
+        totalPnl = totalRealized + totalUnrealized,
+        netInvested = totalNetInvested,
         dayChangeValue = totalDayChange,
         dayChangePercent = totalDayChangePct,
         xirrPercent = portfolioXirr,
