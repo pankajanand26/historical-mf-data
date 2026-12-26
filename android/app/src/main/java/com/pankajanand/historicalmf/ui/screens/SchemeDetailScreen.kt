@@ -127,6 +127,7 @@ fun SchemeDetailScreen(
     LaunchedEffect(schemeCode, dataVersion) {
         val loadedScheme = repository.getSchemeByCode(schemeCode)
         scheme = loadedScheme
+        // repository.getNavHistory already returns cleaned (positive finite, sorted, deduped) data.
         val loadedHist = repository.getNavHistory(schemeCode)
         fullHistory = loadedHist
         if (loadedScheme != null && loadedScheme.supportsTotalReturnAnalytics) {
@@ -190,9 +191,7 @@ fun SchemeDetailScreen(
     }
     val ddBaselinePeakPoint = remember(fullHistory, ddPoints, ddFromAth, analyticsEnabled) {
         if (analyticsEnabled && ddFromAth && ddPoints.isNotEmpty()) {
-            fullHistory
-                .filter { it.date.isBefore(ddPoints.first().date) && it.nav > 0.0 }
-                .maxByOrNull { it.nav }
+            FinanceMath.findAthPeakBefore(fullHistory, ddPoints.first().date)
         } else null
     }
     val drawdownSeries = remember(ddPoints, ddBaselinePeakPoint, analyticsEnabled) {
@@ -1014,6 +1013,7 @@ private fun RollingReturnsCard(fullHistory: List<NavPoint>) {
 
     val summary = remember(fullHistory, selectedWindow) {
         FinanceMath.calculateRollingReturns(fullHistory, selectedWindow)
+            ?.let { FinanceMath.normalizeRollingReturnSummary(it) }
     }
 
     CleanCard {

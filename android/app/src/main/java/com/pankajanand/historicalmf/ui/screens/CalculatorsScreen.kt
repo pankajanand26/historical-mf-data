@@ -105,6 +105,7 @@ fun CalculatorsScreen(
     // Historical backtests (SIP XIRR / lumpsum CAGR) need Growth NAVs, which approximate
     // total return. IDCW/Bonus NAV price histories exclude distributions/bonus units.
     val backtestAllowed = selectedScheme?.supportsTotalReturnAnalytics == true
+    // schemeHistory comes from repository.getNavHistory, already cleaned.
     val endDate = remember(schemeHistory) { schemeHistory.lastOrNull()?.date ?: LocalDate.now() }
     val startDate = remember(schemeHistory, backtestYears, endDate) {
         val candidate = endDate.minusYears(backtestYears.toLong())

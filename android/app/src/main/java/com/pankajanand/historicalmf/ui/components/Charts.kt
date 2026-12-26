@@ -52,6 +52,9 @@ import com.pankajanand.historicalmf.domain.AllocationSlice
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.NavPoint
 import com.pankajanand.historicalmf.domain.SimulationPoint
+import com.pankajanand.historicalmf.domain.cleanDrawdownPoints
+import com.pankajanand.historicalmf.domain.cleanSimulationPoints
+import com.pankajanand.historicalmf.domain.dedupeLastWinsSortedBy
 import com.pankajanand.historicalmf.ui.theme.chartSeriesColors
 import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
@@ -169,7 +172,11 @@ fun NavHistoryChart(
     priceReturnOnly: Boolean = false,
     onScrub: ((NavPoint?) -> Unit)? = null
 ) {
-    if (points.size < 2) {
+    val chartPoints = remember(points) { FinanceMath.cleanPositiveNavByDate(points) }
+    val chartOverlay = remember(overlaySeries) {
+        overlaySeries?.let { FinanceMath.cleanPositiveNavByDate(it) }
+    }
+    if (chartPoints.size < 2) {
         Box(
             modifier = modifier
                 .fillMaxWidth()
@@ -185,7 +192,7 @@ fun NavHistoryChart(
         return
     }
 
-    val isPositive = points.last().nav >= points.first().nav
+    val isPositive = chartPoints.last().nav >= chartPoints.first().nav
     val lineColor = if (isPositive) gainColor() else lossColor()
     val overlayColor = MaterialTheme.colorScheme.onSurfaceVariant
     val gridColor = MaterialTheme.colorScheme.outlineVariant
@@ -195,20 +202,20 @@ fun NavHistoryChart(
     val onSurface = MaterialTheme.colorScheme.onSurface
     val textMeasurer = rememberTextMeasurer()
 
-    var selectedIndex by remember(points) { mutableStateOf<Int?>(null) }
+    var selectedIndex by remember(chartPoints) { mutableStateOf<Int?>(null) }
 
-    val validOverlay = remember(overlaySeries) { overlaySeries?.takeIf { it.size >= 2 } }
-    val epochs = remember(points) { DoubleArray(points.size) { points[it].date.toEpochDay().toDouble() } }
+    val validOverlay = remember(chartOverlay) { chartOverlay?.takeIf { it.size >= 2 } }
+    val epochs = remember(chartPoints) { DoubleArray(chartPoints.size) { chartPoints[it].date.toEpochDay().toDouble() } }
     val minEpoch = epochs.first()
     val epochSpan = (epochs.last() - minEpoch).coerceAtLeast(1.0)
 
-    val minNav = remember(points, validOverlay) {
-        val baseMin = points.minOf { it.nav }
+    val minNav = remember(chartPoints, validOverlay) {
+        val baseMin = chartPoints.minOf { it.nav }
         val ovMin = validOverlay?.minOf { it.nav } ?: baseMin
         minOf(baseMin, ovMin)
     }
-    val maxNav = remember(points, validOverlay) {
-        val baseMax = points.maxOf { it.nav }
+    val maxNav = remember(chartPoints, validOverlay) {
+        val baseMax = chartPoints.maxOf { it.nav }
         val ovMax = validOverlay?.maxOf { it.nav } ?: baseMax
         maxOf(baseMax, ovMax)
     }
@@ -247,20 +254,20 @@ fun NavHistoryChart(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(200.dp)
-                .pointerInput(points) {
+                .pointerInput(chartPoints) {
                     detectTapGestures(
                         onPress = { offset ->
                             val frac = (offset.x / size.width).coerceIn(0f, 1f)
                             val idx = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
                             selectedIndex = idx
-                            onScrub?.invoke(points[idx])
+                            onScrub?.invoke(chartPoints[idx])
                             tryAwaitRelease()
                             selectedIndex = null
                             onScrub?.invoke(null)
                         }
                     )
                 }
-                .pointerInput(points) {
+                .pointerInput(chartPoints) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
                             selectedIndex = null
@@ -275,7 +282,7 @@ fun NavHistoryChart(
                             val frac = (change.position.x / size.width).coerceIn(0f, 1f)
                             val idx = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
                             selectedIndex = idx
-                            onScrub?.invoke(points[idx])
+                            onScrub?.invoke(chartPoints[idx])
                         }
                     )
                 }
@@ -319,7 +326,7 @@ fun NavHistoryChart(
 
             val linePath = Path()
             val fillPath = Path()
-            points.forEachIndexed { idx, p ->
+            chartPoints.forEachIndexed { idx, p ->
                 val x = xForEpoch(epochs[idx])
                 val y = yFor(p.nav)
                 if (idx == 0) {
@@ -350,8 +357,8 @@ fun NavHistoryChart(
 
             // Crosshair (vertical + horizontal dotted lines), active dot(s), and floating tooltip
             val activeIdx = selectedIndex
-            if (activeIdx != null && activeIdx in points.indices) {
-                val pt = points[activeIdx]
+            if (activeIdx != null && activeIdx in chartPoints.indices) {
+                val pt = chartPoints[activeIdx]
                 val x = xForEpoch(epochs[activeIdx])
                 val y = yFor(pt.nav)
                 drawDottedCrosshair(x, y, labelColor)
@@ -360,7 +367,7 @@ fun NavHistoryChart(
                     pt.date.format(chartDateFmt) to labelColor,
                     "NAV ${FinanceMath.formatNav(pt.nav)}" to lineColor
                 )
-                val absPct = FinanceMath.calculateAbsoluteReturn(points.first().nav, pt.nav)
+                val absPct = FinanceMath.calculateAbsoluteReturn(chartPoints.first().nav, pt.nav)
                 if (absPct != null) {
                     tipLines.add(chartPeriodReturnLabel(absPct, priceReturnOnly) to onSurface)
                 }
@@ -379,7 +386,7 @@ fun NavHistoryChart(
             } else {
                 // End dot
                 val lastX = xForEpoch(epochs.last())
-                val lastY = yFor(points.last().nav)
+                val lastY = yFor(chartPoints.last().nav)
                 drawCircle(color = lineColor.copy(alpha = 0.22f), radius = 7.dp.toPx(), center = Offset(lastX, lastY))
                 drawCircle(color = lineColor, radius = 3.5.dp.toPx(), center = Offset(lastX, lastY))
             }
@@ -390,9 +397,9 @@ fun NavHistoryChart(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(points.first().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(chartPoints.first().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
             Text(midDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
-            Text(points.last().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(chartPoints.last().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
         }
     }
 }
@@ -408,10 +415,9 @@ fun NormalizedCompareChart(
 ) {
     val nonEmpty = remember(seriesList, colorIndices) {
         seriesList.mapIndexedNotNull { i, (name, rawPts) ->
-            val cleaned = rawPts
-                .filter { it.second.isFinite() }
-                .distinctBy { it.first }
-                .sortedBy { it.first }
+            val cleaned = dedupeLastWinsSortedBy(
+                rawPts.filter { it.second.isFinite() }
+            ) { it.first }
             if (cleaned.size >= 2) {
                 Triple(name, cleaned, colorIndices?.getOrNull(i) ?: i)
             } else {
@@ -656,7 +662,8 @@ fun InvestedVsValueChart(
     series: List<SimulationPoint>,
     modifier: Modifier = Modifier
 ) {
-    if (series.size < 2) return
+    val chartSeries = remember(series) { cleanSimulationPoints(series) }
+    if (chartSeries.size < 2) return
 
     val valueColor = gainColor()
     val investedColor = MaterialTheme.colorScheme.tertiary
@@ -667,11 +674,11 @@ fun InvestedVsValueChart(
     val onSurface = MaterialTheme.colorScheme.onSurface
     val textMeasurer = rememberTextMeasurer()
 
-    val maxVal = remember(series) { series.maxOf { maxOf(it.invested, it.value) }.coerceAtLeast(1.0) }
-    val epochs = remember(series) { DoubleArray(series.size) { series[it].date.toEpochDay().toDouble() } }
+    val maxVal = remember(chartSeries) { chartSeries.maxOf { maxOf(it.invested, it.value) }.coerceAtLeast(1.0) }
+    val epochs = remember(chartSeries) { DoubleArray(chartSeries.size) { chartSeries[it].date.toEpochDay().toDouble() } }
     val minEpoch = epochs.first()
     val epochSpan = (epochs.last() - minEpoch).coerceAtLeast(1.0)
-    var selectedIndex by remember(series) { mutableStateOf<Int?>(null) }
+    var selectedIndex by remember(chartSeries) { mutableStateOf<Int?>(null) }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -699,7 +706,7 @@ fun InvestedVsValueChart(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(185.dp)
-                .pointerInput(series) {
+                .pointerInput(chartSeries) {
                     detectTapGestures(
                         onPress = { offset ->
                             val frac = (offset.x / size.width).coerceIn(0f, 1f)
@@ -709,7 +716,7 @@ fun InvestedVsValueChart(
                         }
                     )
                 }
-                .pointerInput(series) {
+                .pointerInput(chartSeries) {
                     detectHorizontalDragGestures(
                         onDragEnd = { selectedIndex = null },
                         onDragCancel = { selectedIndex = null },
@@ -746,7 +753,7 @@ fun InvestedVsValueChart(
             val valueFill = Path()
             val invPath = Path()
 
-            series.forEachIndexed { i, p ->
+            chartSeries.forEachIndexed { i, p ->
                 val x = xForEpoch(epochs[i])
                 val yV = yFor(p.value)
                 val yI = yFor(p.invested)
@@ -784,8 +791,8 @@ fun InvestedVsValueChart(
             )
 
             val activeIdx = selectedIndex
-            if (activeIdx != null && activeIdx in series.indices) {
-                val p = series[activeIdx]
+            if (activeIdx != null && activeIdx in chartSeries.indices) {
+                val p = chartSeries[activeIdx]
                 val x = xForEpoch(epochs[activeIdx])
                 val yV = yFor(p.value)
                 val yI = yFor(p.invested)
@@ -814,8 +821,8 @@ fun InvestedVsValueChart(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(series.first().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
-            Text(series.last().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(chartSeries.first().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(chartSeries.last().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
         }
     }
 }
@@ -881,8 +888,10 @@ fun RollingReturnsChart(
     modifier: Modifier = Modifier,
     onScrub: ((com.pankajanand.historicalmf.domain.RollingReturnPoint?) -> Unit)? = null
 ) {
-    val points = summary.points
-    if (points.size < 2) return
+    val cleanedSummary = remember(summary) {
+        FinanceMath.normalizeRollingReturnSummary(summary)
+    } ?: return
+    val points = cleanedSummary.points
 
     val lineColor = MaterialTheme.colorScheme.primary
     val positiveColor = gainColor()
@@ -901,6 +910,9 @@ fun RollingReturnsChart(
     val minVal = remember(points) { minOf(points.minOf { it.returnPercent }, 0.0) }
     val maxVal = remember(points) { maxOf(points.maxOf { it.returnPercent }, 0.0) }
     val span = (maxVal - minVal).let { if (it < 1e-6) 1.0 else it }
+    val maxReturn = cleanedSummary.max
+    val minReturn = cleanedSummary.min
+    val avgReturn = cleanedSummary.average
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -908,18 +920,18 @@ fun RollingReturnsChart(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                "Max ${FinanceMath.formatPercent(summary.max)}",
+                "Max ${FinanceMath.formatPercent(maxReturn)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = positiveColor
             )
             Text(
-                "Avg ${FinanceMath.formatPercent(summary.average)}",
+                "Avg ${FinanceMath.formatPercent(avgReturn)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = lineColor,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                "Min ${FinanceMath.formatPercent(summary.min)}",
+                "Min ${FinanceMath.formatPercent(minReturn)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = negativeColor
             )
@@ -982,7 +994,7 @@ fun RollingReturnsChart(
             )
 
             // Average dashed line
-            val avgY = yFor(summary.average)
+            val avgY = yFor(avgReturn)
             drawLine(
                 color = lineColor.copy(alpha = 0.7f),
                 start = Offset(0f, avgY),
@@ -1036,7 +1048,7 @@ fun RollingReturnsChart(
                     textMeasurer = textMeasurer,
                     lines = listOf(
                         "${p.startDate.format(chartDateFmt)} → ${p.endDate.format(chartDateFmt)}" to labelColor,
-                        "${summary.window.label} Roll: ${FinanceMath.formatPercent(p.returnPercent)}" to dotColor
+                        "${cleanedSummary.window.label} Roll: ${FinanceMath.formatPercent(p.returnPercent)}" to dotColor
                     ),
                     anchorX = x,
                     bgColor = tooltipBg,
@@ -1115,7 +1127,8 @@ fun DrawdownChart(
     modifier: Modifier = Modifier,
     onScrub: ((com.pankajanand.historicalmf.domain.DrawdownPoint?) -> Unit)? = null
 ) {
-    if (points.size < 2) return
+    val chartPoints = remember(points) { cleanDrawdownPoints(points) }
+    if (chartPoints.size < 2) return
     val ddColor = lossColor()
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1124,11 +1137,11 @@ fun DrawdownChart(
     val onSurface = MaterialTheme.colorScheme.onSurface
     val textMeasurer = rememberTextMeasurer()
 
-    var selectedIndex by remember(points) { mutableStateOf<Int?>(null) }
-    val epochs = remember(points) { DoubleArray(points.size) { points[it].date.toEpochDay().toDouble() } }
+    var selectedIndex by remember(chartPoints) { mutableStateOf<Int?>(null) }
+    val epochs = remember(chartPoints) { DoubleArray(chartPoints.size) { chartPoints[it].date.toEpochDay().toDouble() } }
     val minEpoch = epochs.first()
     val epochSpan = (epochs.last() - minEpoch).coerceAtLeast(1.0)
-    val minDd = remember(points) { points.minOf { it.drawdownPercent }.coerceAtMost(-0.5) }
+    val minDd = remember(chartPoints) { chartPoints.minOf { it.drawdownPercent }.coerceAtMost(-0.5) }
     val span = (-minDd).coerceAtLeast(0.5)
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -1146,20 +1159,20 @@ fun DrawdownChart(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(160.dp)
-                .pointerInput(points) {
+                .pointerInput(chartPoints) {
                     detectTapGestures(
                         onPress = { offset ->
                             val frac = (offset.x / size.width).coerceIn(0f, 1f)
                             val idx = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
                             selectedIndex = idx
-                            onScrub?.invoke(points[idx])
+                            onScrub?.invoke(chartPoints[idx])
                             tryAwaitRelease()
                             selectedIndex = null
                             onScrub?.invoke(null)
                         }
                     )
                 }
-                .pointerInput(points) {
+                .pointerInput(chartPoints) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
                             selectedIndex = null
@@ -1174,7 +1187,7 @@ fun DrawdownChart(
                             val frac = (change.position.x / size.width).coerceIn(0f, 1f)
                             val idx = findNearestEpochIndex(epochs, minEpoch + frac * epochSpan)
                             selectedIndex = idx
-                            onScrub?.invoke(points[idx])
+                            onScrub?.invoke(chartPoints[idx])
                         }
                     )
                 }
@@ -1196,7 +1209,7 @@ fun DrawdownChart(
 
             val linePath = Path()
             val fillPath = Path()
-            points.forEachIndexed { idx, p ->
+            chartPoints.forEachIndexed { idx, p ->
                 val x = xForEpoch(epochs[idx])
                 val y = yFor(p.drawdownPercent)
                 if (idx == 0) {
@@ -1226,8 +1239,8 @@ fun DrawdownChart(
             )
 
             val activeIdx = selectedIndex
-            if (activeIdx != null && activeIdx in points.indices) {
-                val p = points[activeIdx]
+            if (activeIdx != null && activeIdx in chartPoints.indices) {
+                val p = chartPoints[activeIdx]
                 val x = xForEpoch(epochs[activeIdx])
                 val y = yFor(p.drawdownPercent)
                 drawDottedCrosshair(x, y, labelColor)
@@ -1250,9 +1263,9 @@ fun DrawdownChart(
         Spacer(Modifier.height(4.dp))
         val midDate = LocalDate.ofEpochDay((minEpoch + epochSpan * 0.5).toLong())
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(points.first().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(chartPoints.first().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
             Text(midDate.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
-            Text(points.last().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
+            Text(chartPoints.last().date.format(chartDateFmt), style = MaterialTheme.typography.labelSmall, color = labelColor)
         }
     }
 }
@@ -1268,15 +1281,9 @@ fun MultiRollingCompareChart(
 ) {
     val nonEmpty = remember(seriesList, colorIndices) {
         seriesList.mapIndexedNotNull { i, (name, summary) ->
-            val cleaned = summary.points
-                .filter { it.returnPercent.isFinite() }
-                .distinctBy { it.endDate }
-                .sortedBy { it.endDate }
-            if (cleaned.size >= 2) {
-                Triple(name, summary to cleaned, colorIndices?.getOrNull(i) ?: i)
-            } else {
-                null
-            }
+            val cleanedSummary = FinanceMath.normalizeRollingReturnSummary(summary)
+                ?: return@mapIndexedNotNull null
+            Triple(name, cleanedSummary, colorIndices?.getOrNull(i) ?: i)
         }
     }
     if (nonEmpty.isEmpty()) {
@@ -1291,16 +1298,16 @@ fun MultiRollingCompareChart(
     }
 
     val seriesColors = chartSeriesColors()
-    val minDate = remember(nonEmpty) { nonEmpty.minOf { it.second.second.first().endDate }.toEpochDay().toDouble() }
-    val maxDate = remember(nonEmpty) { nonEmpty.maxOf { it.second.second.last().endDate }.toEpochDay().toDouble() }
+    val minDate = remember(nonEmpty) { nonEmpty.minOf { it.second.points.first().endDate }.toEpochDay().toDouble() }
+    val maxDate = remember(nonEmpty) { nonEmpty.maxOf { it.second.points.last().endDate }.toEpochDay().toDouble() }
     val dateSpan = remember(minDate, maxDate) { (maxDate - minDate).coerceAtLeast(1.0) }
-    val minVal = remember(nonEmpty) { minOf(nonEmpty.minOf { s -> s.second.second.minOf { it.returnPercent } }, 0.0) }
-    val maxVal = remember(nonEmpty) { maxOf(nonEmpty.maxOf { s -> s.second.second.maxOf { it.returnPercent } }, 0.0) }
+    val minVal = remember(nonEmpty) { minOf(nonEmpty.minOf { s -> s.second.points.minOf { it.returnPercent } }, 0.0) }
+    val maxVal = remember(nonEmpty) { maxOf(nonEmpty.maxOf { s -> s.second.points.maxOf { it.returnPercent } }, 0.0) }
     val valSpan = remember(minVal, maxVal) { (maxVal - minVal).coerceAtLeast(1.0) }
 
     val epochsList = remember(nonEmpty) {
-        nonEmpty.map { (_, pair, _) ->
-            val pts = pair.second
+        nonEmpty.map { (_, summary, _) ->
+            val pts = summary.points
             DoubleArray(pts.size) { pts[it].endDate.toEpochDay().toDouble() }
         }
     }
@@ -1361,8 +1368,8 @@ fun MultiRollingCompareChart(
             val zeroY = yFor(0.0)
             drawLine(color = labelColor.copy(alpha = 0.55f), start = Offset(0f, zeroY), end = Offset(w, zeroY), strokeWidth = 1.2.dp.toPx())
 
-            nonEmpty.forEachIndexed { slot, (_, pair, colorIdx) ->
-                val pts = pair.second
+            nonEmpty.forEachIndexed { slot, (_, summary, colorIdx) ->
+                val pts = summary.points
                 val color = seriesColors[colorIdx % seriesColors.size]
                 val strokeWidthDp = when (slot) {
                     0 -> 2.6.dp
@@ -1399,7 +1406,7 @@ fun MultiRollingCompareChart(
                     }
                 }
                 val primaryEp = epochsList[bestSeriesIdx][bestPointIdx]
-                val primaryVal = nonEmpty[bestSeriesIdx].second.second[bestPointIdx].returnPercent
+                val primaryVal = nonEmpty[bestSeriesIdx].second.points[bestPointIdx].returnPercent
                 val crossX = xForEpoch(primaryEp)
                 val crossY = yFor(primaryVal)
                 drawDottedCrosshair(crossX, crossY, labelColor)
@@ -1407,10 +1414,10 @@ fun MultiRollingCompareChart(
                 val tipLines = mutableListOf<Pair<String, Color>>(
                     LocalDate.ofEpochDay(primaryEp.toLong()).format(chartDateFmt) to labelColor
                 )
-                nonEmpty.forEachIndexed { idx, (name, pair, colorIdx) ->
+                nonEmpty.forEachIndexed { idx, (name, summary, colorIdx) ->
                     val color = seriesColors[colorIdx % seriesColors.size]
                     val pIdx = findNearestEpochIndex(epochsList[idx], primaryEp)
-                    val pt = pair.second[pIdx]
+                    val pt = summary.points[pIdx]
                     val px = xForEpoch(pt.endDate.toEpochDay().toDouble())
                     val py = yFor(pt.returnPercent)
                     drawCircle(color = tooltipBg, radius = 5.dp.toPx(), center = Offset(px, py))
@@ -1435,8 +1442,9 @@ fun MultiRollingCompareChart(
         }
         Spacer(Modifier.height(8.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            nonEmpty.forEach { (name, pair, colorIdx) ->
-                val summary = pair.first
+            nonEmpty.forEach { (name, summary, colorIdx) ->
+                val avgReturn = summary.average
+                val nonNegativePct = summary.nonNegativePercent
                 val color = seriesColors[colorIdx % seriesColors.size]
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(9.dp).clip(CircleShape).background(color))
@@ -1444,10 +1452,10 @@ fun MultiRollingCompareChart(
                     Text(name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Avg ${FinanceMath.formatPercent(summary.average)} · ${String.format("%.0f%% ≥0", summary.nonNegativePercent)}",
+                        "Avg ${FinanceMath.formatPercent(avgReturn)} · ${String.format("%.0f%% ≥0", nonNegativePct)}",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (summary.average >= 0) gainColor() else lossColor()
+                        color = if (avgReturn >= 0) gainColor() else lossColor()
                     )
                 }
             }

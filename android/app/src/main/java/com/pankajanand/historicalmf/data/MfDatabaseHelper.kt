@@ -15,6 +15,84 @@ import com.pankajanand.historicalmf.domain.TxType
 import java.io.File
 import java.time.LocalDate
 
+/**
+ * Single NAV upsert statement (bound args: scheme_code, date, nav) used by every ingestion
+ * path. `INSERT OR REPLACE` against the `(scheme_code, date)` primary key resolves duplicate
+ * NAV dates last-write-wins for valid ingested NAVs (ingestion paths reject non-positive and
+ * non-finite NAVs first, so REPLACE coincides with the last-valid-wins policy of
+ * [FinanceMath.cleanPositiveNavByDate]); shared with the DB-level SQL tests so they pin this
+ * production statement, not a test-local copy.
+ */
+internal const val NAV_UPSERT_SQL =
+    "INSERT OR REPLACE INTO nav_data (scheme_code, date, nav) VALUES (?, ?, ?)"
+
+/**
+ * SQLite finite-value predicate for [column]: for finite values `x - x = 0`, while `+Inf - Inf`
+ * is NaN (NULL in SQLite), so the comparison is false. This admits every finite NAV with no
+ * magnitude threshold to maintain; callers combine it with `column > 0`.
+ */
+internal fun finiteNavSql(column: String): String = "($column - $column = 0)"
+
+/**
+ * Nearest valid NAV queries used by [MfDatabaseHelper.getNavOnOrAfterDate]. The SQL predicates
+ * exclude non-positive NAVs and +Infinity while admitting every finite NAV (see
+ * [finiteNavSql]). `nav_data.nav` is `REAL NOT NULL`, so SQLite cannot persist a bound NaN (it
+ * maps to NULL, which the constraint rejects); `nav > 0` still excludes any legacy NULL rows.
+ * There is deliberately no LIMIT: the caller scans until the first parseable date so
+ * unparseable date rows can be skipped.
+ */
+internal val NAV_ON_OR_AFTER_SQL =
+    "SELECT date, nav FROM nav_data WHERE scheme_code = ? AND date >= ? AND nav > 0 AND ${finiteNavSql("nav")} ORDER BY date ASC"
+
+internal val NAV_ON_OR_BEFORE_SQL =
+    "SELECT date, nav FROM nav_data WHERE scheme_code = ? AND date <= ? AND nav > 0 AND ${finiteNavSql("nav")} ORDER BY date DESC"
+
+/**
+ * Latest two valid NAVs for one scheme (newest first). Legacy non-positive/non-finite rows are
+ * excluded so latest/prev caches never surface them; ingestion already rejects such rows.
+ */
+internal val LATEST_NAVS_FOR_SCHEME_SQL =
+    "SELECT date, nav FROM nav_data WHERE scheme_code = ? AND nav > 0 AND ${finiteNavSql("nav")} ORDER BY date DESC LIMIT 2"
+
+/** Refreshes every scheme's latest/prev NAV cache from its newest valid NAV rows. */
+internal val REFRESH_LATEST_NAV_ALL_SQL =
+    """
+    UPDATE scheme_data
+    SET latest_date = (
+        SELECT n.date FROM nav_data n
+        WHERE n.scheme_code = scheme_data.scheme_code AND n.nav > 0 AND ${finiteNavSql("n.nav")}
+        ORDER BY n.date DESC LIMIT 1
+    ),
+    latest_nav = (
+        SELECT n.nav FROM nav_data n
+        WHERE n.scheme_code = scheme_data.scheme_code AND n.nav > 0 AND ${finiteNavSql("n.nav")}
+        ORDER BY n.date DESC LIMIT 1
+    ),
+    prev_nav = (
+        SELECT n.nav FROM nav_data n
+        WHERE n.scheme_code = scheme_data.scheme_code AND n.nav > 0 AND ${finiteNavSql("n.nav")}
+        ORDER BY n.date DESC LIMIT 1 OFFSET 1
+    )
+    """.trimIndent()
+
+/**
+ * Returns the first row in [rows] with a parseable ISO date and a positive finite NAV, in
+ * iteration order, or null when no row qualifies. Shared by the nearest-NAV cursor scan and
+ * DB-level tests so row acceptance cannot drift between production and test code.
+ */
+internal fun firstValidNavRow(rows: Sequence<Pair<String, Double>>): Pair<LocalDate, Double>? {
+    for ((dateStr, nav) in rows) {
+        if (nav <= 0.0 || !nav.isFinite()) continue
+        val parsedDate = try {
+            LocalDate.parse(dateStr)
+        } catch (_: Exception) {
+            continue
+        }
+        return parsedDate to nav
+    }
+    return null
+}
+
 /** Complete schema applied by [MfDatabaseHelper.onCreate]; shared with DB-level SQL tests. */
 internal val DATABASE_SCHEMA_SQL: List<String> = listOf(
     """
@@ -103,6 +181,12 @@ class MfDatabaseHelper(private val context: Context) :
         }
     }
 
+    /**
+     * Upserts scheme metadata and NAV rows in input order. The `nav_data` primary key
+     * `(scheme_code, date)` plus `INSERT OR REPLACE` resolve duplicate NAV dates with
+     * last-write-wins for valid ingested NAVs (callers reject non-positive/non-finite NAVs
+     * first, so this coincides with [FinanceMath.cleanPositiveNavByDate]).
+     */
     fun upsertRecords(records: List<ParsedNavRecord>) {
         if (records.isEmpty()) return
         val db = writableDatabase
@@ -122,7 +206,7 @@ class MfDatabaseHelper(private val context: Context) :
             """.trimIndent()
         )
         val navStmt = db.compileStatement(
-            "INSERT OR REPLACE INTO nav_data (scheme_code, date, nav) VALUES (?, ?, ?)"
+            NAV_UPSERT_SQL
         )
 
         db.beginTransaction()
@@ -159,26 +243,7 @@ class MfDatabaseHelper(private val context: Context) :
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.execSQL(
-                """
-                UPDATE scheme_data
-                SET latest_date = (
-                    SELECT n.date FROM nav_data n
-                    WHERE n.scheme_code = scheme_data.scheme_code
-                    ORDER BY n.date DESC LIMIT 1
-                ),
-                latest_nav = (
-                    SELECT n.nav FROM nav_data n
-                    WHERE n.scheme_code = scheme_data.scheme_code
-                    ORDER BY n.date DESC LIMIT 1
-                ),
-                prev_nav = (
-                    SELECT n.nav FROM nav_data n
-                    WHERE n.scheme_code = scheme_data.scheme_code
-                    ORDER BY n.date DESC LIMIT 1 OFFSET 1
-                )
-                """.trimIndent()
-            )
+            db.execSQL(REFRESH_LATEST_NAV_ALL_SQL)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -202,7 +267,7 @@ class MfDatabaseHelper(private val context: Context) :
                 var latestNav: Double? = null
                 var prevNav: Double? = null
                 db.rawQuery(
-                    "SELECT date, nav FROM nav_data WHERE scheme_code = ? ORDER BY date DESC LIMIT 2",
+                    LATEST_NAVS_FOR_SCHEME_SQL,
                     arrayOf(code.toString())
                 ).use { c ->
                     if (c.moveToFirst()) {
@@ -327,6 +392,14 @@ class MfDatabaseHelper(private val context: Context) :
         }
     }
 
+    /**
+     * Raw stored NAV rows in date order without positive/finite NAV filtering (malformed date
+     * rows are skipped; the `(scheme_code, date)` primary key prevents stored duplicate dates).
+     * Callers must still apply the shared policy via
+     * [com.pankajanand.historicalmf.domain.FinanceMath.cleanPositiveNavByDate] (as
+     * `MfRepository.getNavHistory` does) before analytics or display, as both the boundary
+     * contract and defense-in-depth.
+     */
     fun getNavHistory(schemeCode: Int): List<NavPoint> {
         val db = readableDatabase
         return db.rawQuery(
@@ -403,26 +476,22 @@ class MfDatabaseHelper(private val context: Context) :
         return grouped
     }
 
-    fun getNavOnOrAfterDate(schemeCode: Int, date: LocalDate): Pair<LocalDate, Double>? {
-        val db = readableDatabase
-        db.rawQuery(
-            "SELECT date, nav FROM nav_data WHERE scheme_code = ? AND date >= ? ORDER BY date ASC LIMIT 1",
-            arrayOf(schemeCode.toString(), date.toString())
-        ).use { c ->
-            if (c.moveToFirst()) {
-                return LocalDate.parse(c.getString(0)) to c.getDouble(1)
-            }
+    fun getNavOnOrAfterDate(schemeCode: Int, date: LocalDate): Pair<LocalDate, Double>? =
+        firstPositiveFiniteNav(NAV_ON_OR_AFTER_SQL, schemeCode, date)
+            ?: firstPositiveFiniteNav(NAV_ON_OR_BEFORE_SQL, schemeCode, date)
+
+    private fun firstPositiveFiniteNav(
+        sql: String,
+        schemeCode: Int,
+        date: LocalDate
+    ): Pair<LocalDate, Double>? =
+        readableDatabase.rawQuery(sql, arrayOf(schemeCode.toString(), date.toString())).use { c ->
+            firstValidNavRow(
+                generateSequence {
+                    if (c.moveToNext()) c.getString(0) to c.getDouble(1) else null
+                }
+            )
         }
-        db.rawQuery(
-            "SELECT date, nav FROM nav_data WHERE scheme_code = ? AND date <= ? ORDER BY date DESC LIMIT 1",
-            arrayOf(schemeCode.toString(), date.toString())
-        ).use { c ->
-            if (c.moveToFirst()) {
-                return LocalDate.parse(c.getString(0)) to c.getDouble(1)
-            }
-        }
-        return null
-    }
 
     fun getDistinctCategories(): List<String> = queryDistinctColumn("category")
     fun getDistinctAmcs(): List<String> = queryDistinctColumn("amc")
@@ -641,6 +710,8 @@ class MfDatabaseHelper(private val context: Context) :
     /**
      * Safely imports records from an external historical-mf-data SQLite database (`funds.db`).
      * Validates numeric NAVs and dates to gracefully skip malformed rows from upstream schema shifts.
+     * Duplicate `(scheme_code, date)` NAV rows follow the shared last-wins policy via
+     * `INSERT OR REPLACE` (the later processed row wins).
      */
     fun importFromExternalFundsDb(externalDbFile: File, onProgress: (String) -> Unit): Pair<Int, Int> {
         val extDb = SQLiteDatabase.openDatabase(externalDbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
@@ -711,7 +782,7 @@ class MfDatabaseHelper(private val context: Context) :
 
             onProgress("Importing historical NAV rows...")
             val navStmt = destDb.compileStatement(
-                "INSERT OR REPLACE INTO nav_data (scheme_code, date, nav) VALUES (?, ?, ?)"
+                NAV_UPSERT_SQL
             )
             val batchSize = 10_000
             var inBatch = 0

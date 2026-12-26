@@ -28,6 +28,20 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
+/**
+ * Cleans target/sibling plan histories with the shared NAV policy and applies the Direct/Regular
+ * comparison minimum of two usable points; returns null when neither plan qualifies.
+ */
+internal fun cleanDirectRegularHistories(
+    targetHistory: List<NavPoint>,
+    siblingHistory: List<NavPoint>
+): Pair<List<NavPoint>, List<NavPoint>>? {
+    val target = FinanceMath.cleanPositiveNavByDate(targetHistory)
+    val sibling = FinanceMath.cleanPositiveNavByDate(siblingHistory)
+    if (target.size < 2 && sibling.size < 2) return null
+    return target to sibling
+}
+
 class MfRepository(private val context: Context) {
 
     val dbHelper = MfDatabaseHelper(context)
@@ -191,8 +205,15 @@ class MfRepository(private val context: Context) {
     suspend fun getSchemeByCode(schemeCode: Int): Scheme? =
         withContext(Dispatchers.IO) { dbHelper.getSchemeByCode(schemeCode) }
 
+    /**
+     * Stored history cleaned with the shared NAV policy (positive finite NAVs only, sorted,
+     * last-in-input wins per date), so legacy/corrupt rows never reach analytics or charts.
+     * Cleaning is idempotent, so callers that clean again are unaffected.
+     */
     suspend fun getNavHistory(schemeCode: Int): List<NavPoint> =
-        withContext(Dispatchers.IO) { dbHelper.getNavHistory(schemeCode) }
+        withContext(Dispatchers.IO) {
+            FinanceMath.cleanPositiveNavByDate(dbHelper.getNavHistory(schemeCode))
+        }
 
     /**
      * Automatically finds the opposite plan variant (Direct <-> Regular) for the same fund
@@ -232,14 +253,18 @@ class MfRepository(private val context: Context) {
             ?.first
             ?: return@withContext null
 
-        val siblingHist = dbHelper.getNavHistory(match.schemeCode)
-        if (schemeHistory.size < 2 && siblingHist.size < 2) return@withContext null
+        val prepared = cleanDirectRegularHistories(
+            targetHistory = schemeHistory,
+            siblingHistory = dbHelper.getNavHistory(match.schemeCode)
+        ) ?: return@withContext null
+        val targetHist = prepared.first
+        val siblingHist = prepared.second
 
         val isViewingDirect = scheme.plan == "Direct"
         val directScheme = if (isViewingDirect) scheme else match
-        val directHist = if (isViewingDirect) schemeHistory else siblingHist
+        val directHist = if (isViewingDirect) targetHist else siblingHist
         val regularScheme = if (isViewingDirect) match else scheme
-        val regularHist = if (isViewingDirect) siblingHist else schemeHistory
+        val regularHist = if (isViewingDirect) siblingHist else targetHist
 
         FinanceMath.calculateDirectRegularComparison(
             directScheme = directScheme,
@@ -273,7 +298,8 @@ class MfRepository(private val context: Context) {
         schemeHistory: List<NavPoint>
     ): Pair<com.pankajanand.historicalmf.domain.CategoryPeerRanking?, List<List<NavPoint>>> = withContext(Dispatchers.IO) {
         if (!scheme.supportsTotalReturnAnalytics) return@withContext (null to emptyList())
-        if (scheme.category.isBlank() || schemeHistory.size < 2) return@withContext (null to emptyList())
+        val cleanedSchemeHistory = FinanceMath.cleanPositiveNavByDate(schemeHistory)
+        if (scheme.category.isBlank() || cleanedSchemeHistory.size < 2) return@withContext (null to emptyList())
         val sebiInfo = com.pankajanand.historicalmf.domain.SebiCategories.classify(scheme.category)
         val peerGroup = com.pankajanand.historicalmf.domain.SebiCategories.peerGroupFor(
             rawCategory = scheme.category,
@@ -327,8 +353,8 @@ class MfRepository(private val context: Context) {
         }
         if (peerHistories.isEmpty()) return@withContext (null to emptyList())
 
-        val commonEndDate = schemeHistory.filter { it.nav > 0.0 }.maxOfOrNull { it.date }
-            ?: return@withContext (null to peerHistories)
+        // cleanedSchemeHistory.size >= 2 is guaranteed by the gate above.
+        val commonEndDate = cleanedSchemeHistory.last().date
         val returnKey = PeerReturnCacheKey(groupKey, commonEndDate)
         val peerReturnMap = peerCache.peerReturnHistories(cacheVersion, returnKey) ?: run {
             val loaded = dbHelper.getNavHistoriesForPeerReturns(allGroupSchemeCodes, commonEndDate)
@@ -338,7 +364,7 @@ class MfRepository(private val context: Context) {
         val peerReturnHistories = peerSchemeCodes.mapNotNull { code ->
             peerReturnMap[code]?.takeIf { it.isNotEmpty() }
         }
-        val stats = FinanceMath.computeCategoryPeerStats(schemeHistory, peerReturnHistories)
+        val stats = FinanceMath.computeCategoryPeerStats(cleanedSchemeHistory, peerReturnHistories)
             ?: return@withContext (null to emptyList())
         if (stats.totalPeers < 2) return@withContext (null to peerHistories)
 

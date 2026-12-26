@@ -9,6 +9,41 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
+ * Collapses equal keys to the last occurrence in input order (last-in-input wins) and returns
+ * the values sorted by key. `associateBy` overwrites an existing key's value with later items
+ * (the map keeps the key's first-insertion position, but the stored value is the last one); the
+ * final sort makes key order explicit. Shared by NAV series and derived chart points so every
+ * duplicate-date resolution follows one policy.
+ */
+internal fun <T, K : Comparable<K>> dedupeLastWinsSortedBy(
+    items: List<T>,
+    keySelector: (T) -> K
+): List<T> =
+    items.associateBy(keySelector)
+        .values
+        .sortedBy(keySelector)
+
+/** Sanitizes derived rolling-return points for charts: finite returns, sorted unique endDate. */
+internal fun cleanRollingReturnPoints(points: List<RollingReturnPoint>): List<RollingReturnPoint> =
+    dedupeLastWinsSortedBy(
+        points.filter { it.returnPercent.isFinite() }
+    ) { it.endDate }
+
+/** Sanitizes derived drawdown points for charts: finite fields, sorted unique date. */
+internal fun cleanDrawdownPoints(points: List<DrawdownPoint>): List<DrawdownPoint> =
+    dedupeLastWinsSortedBy(
+        points.filter {
+            it.drawdownPercent.isFinite() && it.peakNav.isFinite() && it.nav.isFinite()
+        }
+    ) { it.date }
+
+/** Sanitizes derived simulation points for charts: finite values, sorted unique date. */
+internal fun cleanSimulationPoints(points: List<SimulationPoint>): List<SimulationPoint> =
+    dedupeLastWinsSortedBy(
+        points.filter { it.invested.isFinite() && it.value.isFinite() }
+    ) { it.date }
+
+/**
  * NAV-based mutual fund calculations.
  *
  * Every return, CAGR, XIRR, volatility, drawdown and capture calculation here operates on
@@ -16,6 +51,12 @@ import kotlin.math.sqrt
  * distributions/bonus issues that are absent from AMFI history. Callers must gate
  * return analytics with [Scheme.supportsTotalReturnAnalytics] so non-Growth plans are
  * labelled/shown as NAV price history rather than treated as total returns.
+ *
+ * Every NAV series helper applies one duplicate-date policy: non-positive/non-finite NAVs are
+ * ignored first, then the last valid point for a date wins ([cleanPositiveNavByDate], sorted via
+ * [dedupeLastWinsSortedBy]). This matches chart interpolation/plotting and, for valid ingested
+ * NAVs, the storage boundary where `nav_data` is keyed by `(scheme_code, date)` and ingested
+ * with `INSERT OR REPLACE`.
  */
 object FinanceMath {
 
@@ -49,9 +90,19 @@ object FinanceMath {
         return ((endNav / startNav).pow(1.0 / years) - 1.0) * 100.0
     }
 
+    /**
+     * Returns the highest positive finite NAV strictly before [beforeDate], used as the
+     * pre-window ATH drawdown baseline. Non-positive/non-finite NAVs are ignored first, then
+     * duplicate dates follow [cleanPositiveNavByDate] (last-in-input wins among valid points).
+     */
+    fun findAthPeakBefore(rawPoints: List<NavPoint>, beforeDate: LocalDate): NavPoint? =
+        cleanPositiveNavByDate(rawPoints)
+            .filter { it.date.isBefore(beforeDate) }
+            .maxByOrNull { it.nav }
+
     fun filterByRange(points: List<NavPoint>, range: TimeRange): List<NavPoint> {
-        if (points.isEmpty()) return emptyList()
-        val sorted = points.sortedBy { it.date }
+        val sorted = cleanPositiveNavByDate(points)
+        if (sorted.isEmpty()) return emptyList()
         val months = range.months ?: return sorted
         val cutoff = sorted.last().date.minusMonths(months)
         val filtered = sorted.filter { !it.date.isBefore(cutoff) }
@@ -101,7 +152,7 @@ object FinanceMath {
     }
 
     fun calculatePeriodReturnDetails(points: List<NavPoint>, months: Long): PeriodReturn? {
-        val sorted = points.sortedBy { it.date }
+        val sorted = cleanPositiveNavByDate(points)
         if (sorted.size < 2) return null
         val end = sorted.last()
         val start = findPeriodBaseline(sorted, end.date, months) ?: return null
@@ -118,7 +169,7 @@ object FinanceMath {
      * Uses the same baseline rules as [calculateReturnsSummary] for every finite range.
      */
     fun calculateRangeReturn(points: List<NavPoint>, range: TimeRange): PeriodReturn? {
-        val sorted = points.sortedBy { it.date }
+        val sorted = cleanPositiveNavByDate(points)
         if (sorted.size < 2) return null
         val months = range.months ?: run {
             val start = sorted.first()
@@ -130,7 +181,7 @@ object FinanceMath {
     }
 
     fun calculateReturnsSummary(rawPoints: List<NavPoint>): ReturnsSummary {
-        val points = rawPoints.sortedBy { it.date }
+        val points = cleanPositiveNavByDate(rawPoints)
         if (points.size < 2) return ReturnsSummary()
 
         val first = points.first()
@@ -411,15 +462,13 @@ object FinanceMath {
     )
 
     /**
-     * Positive NAVs sorted by date, keeping the last NAV for duplicate dates (matching
-     * month-end NAV selection used by alignment and chart tooltips).
+     * Positive finite NAVs with duplicate dates collapsed last-in-input-wins (via
+     * [dedupeLastWinsSortedBy]), the shared policy used by series analytics, month-end alignment
+     * and chart tooltips. Non-positive or non-finite (NaN/±Infinity) NAVs are ignored before
+     * dedupe so an invalid later row never shadows a valid point.
      */
-    private fun cleanPositiveNavByDate(raw: List<NavPoint>): List<NavPoint> =
-        raw.filter { it.nav > 0.0 }
-            .sortedBy { it.date }
-            .associateBy { it.date }
-            .values
-            .toList()
+    fun cleanPositiveNavByDate(raw: List<NavPoint>): List<NavPoint> =
+        dedupeLastWinsSortedBy(raw.filter { it.nav > 0.0 && it.nav.isFinite() }) { it.date }
 
     private fun lastNavByYearMonth(raw: List<NavPoint>): Map<YearMonth, NavPoint> =
         cleanPositiveNavByDate(raw)
@@ -938,27 +987,33 @@ object FinanceMath {
 
     /**
      * Restricts charted fund points to start where [overlay] starts, so both curves cover the
-     * same period when the month-end overlay is visible. Returns [points] unchanged when there is
-     * no overlay or trimming would leave fewer than two points.
+     * same period when the month-end overlay is visible. Points (and any overlay) are sanitized
+     * with [cleanPositiveNavByDate] (positive, sorted, last-in-input wins) so chart lines match
+     * [interpolateNavAtDate]. Returns the cleaned points when there is no overlay or trimming
+     * would leave fewer than two points.
      */
     fun trimChartPointsToOverlayStart(
         points: List<NavPoint>,
         overlay: List<NavPoint>?
     ): List<NavPoint> {
-        if (overlay.isNullOrEmpty()) return points
-        val startDate = overlay.minOf { it.date }
-        val trimmed = points.filter { !it.date.isBefore(startDate) }
-        return if (trimmed.size >= 2) trimmed else points
+        val cleaned = cleanPositiveNavByDate(points)
+        val cleanedOverlay = overlay?.let { cleanPositiveNavByDate(it) }
+        if (cleanedOverlay.isNullOrEmpty()) return cleaned
+        val startDate = cleanedOverlay.minOf { it.date }
+        val trimmed = cleaned.filter { !it.date.isBefore(startDate) }
+        return if (trimmed.size >= 2) trimmed else cleaned
     }
 
     /**
      * Linearly interpolates a NAV series at [date] between its bracketing points, so chart
      * tooltips match the plotted line. Returns null when [date] is outside the series range.
-     * Duplicate dates keep the last NAV, matching the final plotted value at that date.
+     * Positive duplicate dates keep the last NAV in input order via [cleanPositiveNavByDate],
+     * matching the final plotted value and analytics helpers.
      */
     fun interpolateNavAtDate(points: List<NavPoint>, date: LocalDate): Double? {
         if (points.isEmpty()) return null
-        val series = points.sortedBy { it.date }.associateBy { it.date }.values.toList()
+        val series = cleanPositiveNavByDate(points)
+        if (series.isEmpty()) return null
         if (date.isBefore(series.first().date) || date.isAfter(series.last().date)) return null
         if (date == series.first().date) return series.first().nav
         if (date == series.last().date) return series.last().nav
@@ -1223,7 +1278,7 @@ object FinanceMath {
         if (monthlyAmount <= 0.0 || !endDate.isAfter(startDate)) {
             return SipSimulationOutcome.InsufficientData(SipDataIssue.INVALID_INPUT)
         }
-        val history = rawHistory.sortedBy { it.date }.filter { !it.date.isAfter(endDate) }
+        val history = cleanPositiveNavByDate(rawHistory).filter { !it.date.isAfter(endDate) }
         if (history.isEmpty()) {
             return SipSimulationOutcome.InsufficientData(SipDataIssue.NO_USABLE_HISTORY)
         }
@@ -1330,7 +1385,7 @@ object FinanceMath {
         endDate: LocalDate
     ): InvestmentSimulationResult? {
         if (amount <= 0.0 || rawHistory.isEmpty() || !endDate.isAfter(startDate)) return null
-        val history = rawHistory.sortedBy { it.date }.filter { !it.date.isAfter(endDate) }
+        val history = cleanPositiveNavByDate(rawHistory).filter { !it.date.isAfter(endDate) }
         val startPoint = history.firstOrNull { !it.date.isBefore(startDate) } ?: return null
         val endPoint = history.last()
         if (!endPoint.date.isAfter(startPoint.date)) return null
@@ -1419,7 +1474,7 @@ object FinanceMath {
     }
 
     fun normalizeSeriesTo100(points: List<NavPoint>): List<Pair<LocalDate, Double>> {
-        val sorted = points.sortedBy { it.date }
+        val sorted = cleanPositiveNavByDate(points)
         val base = sorted.firstOrNull()?.nav ?: return emptyList()
         if (base <= 0.0) return emptyList()
         return sorted.map { it.date to (it.nav / base) * 100.0 }
@@ -1428,8 +1483,8 @@ object FinanceMath {
     /**
      * Computes overlapping rolling returns across all available windows of length [window].
      * Uses absolute returns for windows <= 1Y and annualized CAGR for > 1Y (3Y, 5Y).
-     * Duplicate NAV dates are collapsed (first-in-input positive NAV wins per date via
-     * the stable sort, matching [calculateRiskMetrics]) so repeated rows cannot
+     * Duplicate NAV dates are collapsed with last-in-input-wins via [cleanPositiveNavByDate],
+     * matching [calculateRiskMetrics] and [interpolateNavAtDate], so repeated rows cannot
      * double-count windows.
      * Return-distribution buckets use window-specific edges from
      * [RollingWindow.bucketEdgesPercent]. Zero-return windows count as non-negative
@@ -1477,6 +1532,22 @@ object FinanceMath {
             }
         }
 
+        return buildRollingReturnSummary(window, result)
+    }
+
+    /**
+     * Rebuilds rolling-return statistics from [summary]'s points after collapsing duplicate or
+     * non-finite points with the shared last-in-input-wins policy, so chart headers and legend
+     * tiles always match the plotted rolling points. Returns null when fewer than two clean
+     * points remain.
+     */
+    fun normalizeRollingReturnSummary(summary: RollingReturnSummary): RollingReturnSummary? =
+        buildRollingReturnSummary(summary.window, cleanRollingReturnPoints(summary.points))
+
+    private fun buildRollingReturnSummary(
+        window: RollingWindow,
+        result: List<RollingReturnPoint>
+    ): RollingReturnSummary? {
         if (result.size < 2) return null
 
         val values = result.map { it.returnPercent }

@@ -171,6 +171,7 @@ fun WatchlistCompareScreen(
 
     val compareAnalytics = remember(compareList, rawHistories, compareRange, riskFreeRate) {
         compareList.map { s ->
+            // rawHistories values come from repository.getNavHistory, already cleaned.
             val hist = rawHistories[s.schemeCode].orEmpty()
             val rangeHist = FinanceMath.filterByRange(hist, compareRange)
             CompareFundAnalytics(
@@ -199,9 +200,6 @@ fun WatchlistCompareScreen(
         compareAnalytics.forEachIndexed { idx, item ->
             val label = compareLabels[item.scheme.schemeCode] ?: item.scheme.schemeName
             val cleaned = FinanceMath.filterByRange(item.history, compareRange)
-                .filter { it.nav > 0.0 && it.nav.isFinite() }
-                .distinctBy { it.date }
-                .sortedBy { it.date }
             if (cleaned.size >= 2) {
                 ranged.add(Triple(idx, label, cleaned))
             } else {

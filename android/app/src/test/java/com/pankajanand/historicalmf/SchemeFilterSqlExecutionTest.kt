@@ -1,6 +1,12 @@
 package com.pankajanand.historicalmf
 
 import com.pankajanand.historicalmf.data.DATABASE_SCHEMA_SQL
+import com.pankajanand.historicalmf.data.LATEST_NAVS_FOR_SCHEME_SQL
+import com.pankajanand.historicalmf.data.NAV_ON_OR_AFTER_SQL
+import com.pankajanand.historicalmf.data.REFRESH_LATEST_NAV_ALL_SQL
+import com.pankajanand.historicalmf.data.firstValidNavRow
+import com.pankajanand.historicalmf.data.NAV_ON_OR_BEFORE_SQL
+import com.pankajanand.historicalmf.data.NAV_UPSERT_SQL
 import com.pankajanand.historicalmf.data.buildCategoryPeerSchemesQuery
 import com.pankajanand.historicalmf.data.buildMonthEndNavHistoriesQuery
 import com.pankajanand.historicalmf.data.buildPeerReturnWindowsQuery
@@ -12,6 +18,7 @@ import com.pankajanand.historicalmf.domain.Scheme
 import com.pankajanand.historicalmf.domain.SchemeFilter
 import com.pankajanand.historicalmf.domain.SortOption
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
@@ -269,12 +276,17 @@ class SchemeFilterSqlExecutionTest {
             }
             add("INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '2025-01-31', 0.0)")
         }
+        val finiteSql = listOf(
+            // +Inf at month-end must not win; a large finite NAV (1.5e308) must be included.
+            "INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '2025-03-30', 1.5e308)",
+            "INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '2025-03-31', 1e999)"
+        )
         val query = buildMonthEndNavHistoriesQuery(listOf(code))
 
-        val results = querySqlite(listOf(query), extraSql)
+        val results = querySqlite(listOf(query), extraSql + finiteSql)
 
         assertEquals(
-            listOf("2024-12-31", "2025-01-20", "2025-02-27"),
+            listOf("2024-12-31", "2025-01-20", "2025-02-27", "2025-03-30"),
             results[0].rows.map { it[1] }
         )
     }
@@ -300,7 +312,12 @@ class SchemeFilterSqlExecutionTest {
         )
         val extraSql = rows.map { (date, nav) ->
             "INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '$date', $nav)"
-        }
+        } + listOf(
+            // +Inf inside the 1Y window must be excluded; a large finite NAV (1.5e308)
+            // inside the same window must be included.
+            "INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '2024-01-15', 1e999)",
+            "INSERT INTO nav_data (scheme_code, date, nav) VALUES ($code, '2024-02-15', 1.5e308)"
+        )
         val query = buildPeerReturnWindowsQuery(
             schemeCodes = listOf(code),
             commonEnd = LocalDate.of(2025, 1, 31),
@@ -312,10 +329,118 @@ class SchemeFilterSqlExecutionTest {
         assertEquals(
             listOf(
                 "2019-12-31", "2020-01-31", "2022-01-15", "2023-12-17",
-                "2024-01-31", "2024-03-10", "2024-03-16", "2025-01-31"
+                "2024-01-31", "2024-02-15", "2024-03-10", "2024-03-16", "2025-01-31"
             ),
             results[0].rows.map { it[1] }
         )
+    }
+
+    @Test
+    fun duplicateNavDatesUseLastWriteWinsAtStorageBoundary() {
+        val results = querySqlite(
+            queries = listOf(
+                "SELECT nav, COUNT(*) FROM nav_data WHERE scheme_code = 1 AND date = '2025-01-01' GROUP BY date" to emptyArray()
+            ),
+            extraSeedSql = listOf(
+                navUpsertLiteral(1, "2025-01-01", 777.0),
+                navUpsertLiteral(1, "2025-01-01", 888.0)
+            )
+        )
+        assertEquals(listOf("888.0", "1"), results[0].rows.single())
+    }
+
+    @Test
+    fun navOnOrAfterDateQueriesSkipInvalidRows() {
+        val results = querySqlite(
+            queries = listOf(
+                (NAV_ON_OR_AFTER_SQL to arrayOf("99", "2025-01-02")),
+                (NAV_ON_OR_BEFORE_SQL to arrayOf("99", "2025-01-04"))
+            ),
+            extraSeedSql = listOf(
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (99, '2025-01-01', 99.0)",
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (99, '2025-01-02', 0.0)",
+                // Unparseable date sorting before any later valid row: must be skipped, not LIMIT-consumed.
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (99, '2025-01-02x', 50.0)",
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (99, '2025-01-03', -1.0)",
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (99, '2025-01-04', 1e999)",
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (99, '2025-01-05', 123.0)",
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (99, '2025-01-06', 1.5e308)"
+            )
+        )
+        // Raw SQL rows prove the SQL predicates exclude 0/negative/+Inf while passing the
+        // unparseable-date row through for the Kotlin helper to skip.
+        assertEquals(
+            listOf(listOf("2025-01-02x", "50.0"), listOf("2025-01-05", "123.0"), listOf("2025-01-06", "1.5e+308")),
+            results[0].rows
+        )
+        assertEquals(
+            listOf(listOf("2025-01-02x", "50.0"), listOf("2025-01-01", "99.0")),
+            results[1].rows
+        )
+        // Production acceptance: scan rows until the first parseable date with a usable NAV.
+        assertEquals(
+            LocalDate.of(2025, 1, 5) to 123.0,
+            firstValidNavRow(results[0].rows.asSequence().map { it[0] to it[1].toDouble() })
+        )
+        assertEquals(
+            LocalDate.of(2025, 1, 1) to 99.0,
+            firstValidNavRow(results[1].rows.asSequence().map { it[0] to it[1].toDouble() })
+        )
+        assertTrue(results[0].columns == listOf("date", "nav"))
+    }
+
+    @Test
+    fun firstValidNavRowSkipsInvalidNavsAndDates() {
+        val rows = sequenceOf(
+            "2025-01-01" to 0.0,
+            "2025-01-02" to -1.0,
+            "2025-01-03" to Double.NaN,
+            "2025-01-04" to Double.POSITIVE_INFINITY,
+            "not-a-date" to 10.0,
+            "2025-01-05" to 42.0
+        )
+        assertEquals(LocalDate.of(2025, 1, 5) to 42.0, firstValidNavRow(rows))
+        assertNull(firstValidNavRow(sequenceOf("2025-01-01" to 0.0, "bad" to Double.NaN)))
+    }
+
+    @Test
+    fun refreshLatestNavQueriesSkipInvalidRows() {
+        val results = querySqlite(
+            queries = listOf(
+                "SELECT latest_date, latest_nav, prev_nav FROM scheme_data WHERE scheme_code = 77" to emptyArray(),
+                (LATEST_NAVS_FOR_SCHEME_SQL to arrayOf("77"))
+            ),
+            extraSeedSql = listOf(
+                "INSERT INTO scheme_data (scheme_code, scheme_name) VALUES (77, 'Legacy Fund')",
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (77, '2025-01-01', 100.0)",
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (77, '2025-01-02', 110.0)",
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (77, '2025-01-03', 1e999)",
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (77, '2025-01-04', 0.0)",
+                "INSERT INTO nav_data (scheme_code, date, nav) VALUES (77, '2025-01-05', -5.0)",
+                REFRESH_LATEST_NAV_ALL_SQL
+            )
+        )
+        assertEquals(listOf("2025-01-02", "110.0", "100.0"), results[0].rows.single())
+        assertEquals(
+            listOf(listOf("2025-01-02", "110.0"), listOf("2025-01-01", "100.0")),
+            results[1].rows
+        )
+    }
+
+    private fun navUpsertLiteral(schemeCode: Int, date: String, nav: Double): String {
+        val normalized = NAV_UPSERT_SQL.replace(Regex("""\s+"""), " ").trim()
+        assertTrue(
+            "NAV_UPSERT_SQL must be INSERT OR REPLACE INTO nav_data (scheme_code, date, nav) VALUES ...",
+            normalized.startsWith(
+                "INSERT OR REPLACE INTO nav_data (scheme_code, date, nav) VALUES"
+            )
+        )
+        val placeholders = Regex("""\(\s*\?\s*,\s*\?\s*,\s*\?\s*\)""")
+        val match = placeholders.find(NAV_UPSERT_SQL)
+        assertTrue("NAV_UPSERT_SQL must contain a (?, ?, ?) tuple for test binding", match != null)
+        val bound = NAV_UPSERT_SQL.replaceRange(match!!.range, "($schemeCode, '$date', $nav)")
+        assertTrue("NAV_UPSERT_SQL placeholder replacement must change the SQL", bound != NAV_UPSERT_SQL)
+        return bound
     }
 
     private fun b64(value: String): String =

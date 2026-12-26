@@ -1,13 +1,21 @@
 package com.pankajanand.historicalmf
 
+import com.pankajanand.historicalmf.data.cleanDirectRegularHistories
 import com.pankajanand.historicalmf.domain.CashFlow
+import com.pankajanand.historicalmf.domain.DrawdownPoint
 import com.pankajanand.historicalmf.domain.FinanceMath
 import com.pankajanand.historicalmf.domain.NavPoint
+import com.pankajanand.historicalmf.domain.RollingReturnPoint
 import com.pankajanand.historicalmf.domain.RollingWindow
 import com.pankajanand.historicalmf.domain.Scheme
+import com.pankajanand.historicalmf.domain.SimulationPoint
 import com.pankajanand.historicalmf.domain.SipDataIssue
 import com.pankajanand.historicalmf.domain.SipSimulationOutcome
 import com.pankajanand.historicalmf.domain.TimeRange
+import com.pankajanand.historicalmf.domain.cleanDrawdownPoints
+import com.pankajanand.historicalmf.domain.cleanRollingReturnPoints
+import com.pankajanand.historicalmf.domain.cleanSimulationPoints
+import com.pankajanand.historicalmf.domain.dedupeLastWinsSortedBy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -588,6 +596,38 @@ class FinanceMathTest {
     }
 
     @Test
+    fun riskMetricsResolveDuplicateDatesLastWins() {
+        val clean = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 1), 120.0),
+            NavPoint(LocalDate.of(2024, 3, 1), 90.0),
+            NavPoint(LocalDate.of(2024, 4, 1), 130.0)
+        )
+        val withLeadingDuplicate = listOf(
+            NavPoint(LocalDate.of(2024, 2, 1), 999.0), // earlier duplicate must lose
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 1), 120.0),
+            NavPoint(LocalDate.of(2024, 3, 1), 90.0),
+            NavPoint(LocalDate.of(2024, 4, 1), 130.0)
+        )
+        val deduped = FinanceMath.calculateRiskMetrics(withLeadingDuplicate)
+        assertEquals(FinanceMath.calculateRiskMetrics(clean), deduped)
+        assertEquals(-25.0, deduped.maxDrawdown!!, 1e-6)
+
+        val withTrailingDuplicate = clean + NavPoint(LocalDate.of(2024, 3, 1), 60.0)
+        val lastWins = FinanceMath.calculateRiskMetrics(withTrailingDuplicate)
+        // Later Mar 1 NAV wins: peak 120 -> trough 60 is -50%.
+        assertEquals(-50.0, lastWins.maxDrawdown!!, 1e-6)
+        assertEquals(LocalDate.of(2024, 3, 1), lastWins.maxDrawdownTroughDate)
+
+        // Invalid trailing duplicates (0 / negative / NaN / +Inf) never shadow the valid point.
+        for (invalid in listOf(0.0, -5.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+            val withInvalid = clean + NavPoint(LocalDate.of(2024, 3, 1), invalid)
+            assertEquals(FinanceMath.calculateRiskMetrics(clean), FinanceMath.calculateRiskMetrics(withInvalid))
+        }
+    }
+
+    @Test
     fun riskRatiosAreNullForPeriodsShorterThanOneYear() {
         val shortStart = LocalDate.of(2025, 1, 1)
         // Three months (~90 days) with a drawdown and a ~3% absolute return.
@@ -734,8 +774,8 @@ class FinanceMathTest {
             NavPoint(start.plusMonths(m.toLong()), 100.0 + m)
         }
         val withDuplicate = clean.toMutableList().apply {
-            // Prepended duplicate loses: last-in-input NAV per date wins (stable sort),
-            // the unified policy shared with drawdown/month-end alignment.
+            // Prepended duplicate loses: last-in-input NAV per date wins via
+            // dedupeLastWinsSortedBy, the unified policy shared with drawdown/month-end alignment.
             add(0, NavPoint(LocalDate.of(2024, 2, 1), 999.0))
         }
 
@@ -748,6 +788,20 @@ class FinanceMathTest {
         assertEquals(baseline.points, deduped!!.points)
         assertEquals(baseline.average, deduped.average, 1e-9)
         assertEquals(baseline.buckets, deduped.buckets)
+
+        // A trailing duplicate wins over the earlier point at the same date.
+        val trailingClean = clean.map { if (it.date == LocalDate.of(2024, 2, 1)) it.copy(nav = 200.0) else it }
+        val withTrailing = clean + NavPoint(LocalDate.of(2024, 2, 1), 200.0)
+        assertEquals(
+            FinanceMath.calculateRollingReturns(trailingClean, RollingWindow.ONE_YEAR),
+            FinanceMath.calculateRollingReturns(withTrailing, RollingWindow.ONE_YEAR)
+        )
+
+        // Invalid trailing duplicates never shadow the valid point.
+        for (invalid in listOf(0.0, -5.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+            val withInvalid = clean + NavPoint(LocalDate.of(2024, 2, 1), invalid)
+            assertEquals(baseline, FinanceMath.calculateRollingReturns(withInvalid, RollingWindow.ONE_YEAR))
+        }
     }
 
     @Test
@@ -922,6 +976,26 @@ class FinanceMathTest {
         val risk = FinanceMath.calculateRiskMetrics(pts)
         assertNotNull(risk.ulcerIndex)
         assertEquals(ui, risk.ulcerIndex!!, 1e-5)
+    }
+
+    @Test
+    fun findAthPeakBeforeDedupesDuplicateDatesLastWins() {
+        val history = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 1), 300.0), // earlier duplicate must lose
+            NavPoint(LocalDate.of(2024, 2, 1), 150.0),
+            NavPoint(LocalDate.of(2024, 3, 1), 140.0),
+            NavPoint(LocalDate.of(2024, 3, 15), 160.0),
+            NavPoint(LocalDate.of(2024, 3, 15), 0.0), // invalid duplicate ignored, 160 stays
+            NavPoint(LocalDate.of(2024, 3, 20), Double.NaN), // NaN is ignored too
+            NavPoint(LocalDate.of(2024, 3, 21), Double.POSITIVE_INFINITY), // Inf is ignored too
+            NavPoint(LocalDate.of(2024, 4, 1), 500.0) // on/after cutoff is excluded
+        )
+        assertEquals(
+            NavPoint(LocalDate.of(2024, 3, 15), 160.0),
+            FinanceMath.findAthPeakBefore(history, LocalDate.of(2024, 4, 1))
+        )
+        assertNull(FinanceMath.findAthPeakBefore(history, LocalDate.of(2024, 1, 1)))
     }
 
     @Test
@@ -2202,6 +2276,41 @@ class FinanceMathTest {
     }
 
     @Test
+    fun trimChartPointsToOverlayStartDedupesAndSortsLastWins() {
+        val unsortedDuplicates = listOf(
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0),
+            NavPoint(LocalDate.of(2024, 1, 5), 95.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 999.0), // earlier duplicate must lose
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0)
+        )
+        val clean = listOf(
+            NavPoint(LocalDate.of(2024, 1, 5), 95.0),
+            NavPoint(LocalDate.of(2024, 1, 31), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0)
+        )
+        assertEquals(clean, FinanceMath.trimChartPointsToOverlayStart(unsortedDuplicates, null))
+        assertEquals(clean, FinanceMath.trimChartPointsToOverlayStart(unsortedDuplicates, emptyList()))
+
+        val overlay = listOf(
+            NavPoint(LocalDate.of(2024, 2, 29), 110.0),
+            NavPoint(LocalDate.of(2024, 3, 31), 121.0)
+        )
+        assertEquals(
+            listOf(NavPoint(LocalDate.of(2024, 2, 29), 110.0), NavPoint(LocalDate.of(2024, 3, 31), 121.0)),
+            FinanceMath.trimChartPointsToOverlayStart(unsortedDuplicates, overlay)
+        )
+
+        // Trimming would leave fewer than two points, so the cleaned series is returned.
+        val tooLateOverlay = listOf(
+            NavPoint(LocalDate.of(2024, 4, 30), 130.0),
+            NavPoint(LocalDate.of(2024, 5, 31), 140.0)
+        )
+        assertEquals(clean, FinanceMath.trimChartPointsToOverlayStart(unsortedDuplicates, tooLateOverlay))
+    }
+
+    @Test
     fun interpolateNavAtDateHandlesUnsortedDuplicateAndShortSeries() {
         val unsorted = listOf(
             NavPoint(LocalDate.of(2024, 3, 31), 121.0),
@@ -2235,6 +2344,159 @@ class FinanceMathTest {
         assertEquals(250.0, FinanceMath.interpolateNavAtDate(unsortedDuplicates, LocalDate.of(2024, 1, 6))!!, 1e-6)
         assertEquals(230.0, FinanceMath.interpolateNavAtDate(unsortedDuplicates, LocalDate.of(2024, 1, 4))!!, 1e-6)
         assertEquals(300.0, FinanceMath.interpolateNavAtDate(unsortedDuplicates, LocalDate.of(2024, 1, 11))!!, 1e-6)
+    }
+
+    @Test
+    fun seriesHelpersResolveDuplicateDatesLastWins() {
+        val clean = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 7, 1), 110.0),
+            NavPoint(LocalDate.of(2025, 1, 1), 120.0)
+        )
+        val withLeadingDuplicate = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 999.0), // earlier duplicate must lose
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 7, 1), 110.0),
+            NavPoint(LocalDate.of(2025, 1, 1), 120.0)
+        )
+
+        assertEquals(
+            FinanceMath.calculateReturnsSummary(clean),
+            FinanceMath.calculateReturnsSummary(withLeadingDuplicate)
+        )
+        assertEquals(clean, FinanceMath.filterByRange(withLeadingDuplicate, TimeRange.MAX))
+        assertEquals(
+            FinanceMath.normalizeSeriesTo100(clean),
+            FinanceMath.normalizeSeriesTo100(withLeadingDuplicate)
+        )
+
+        // Trailing duplicate wins too: the later 2025-01-01 point replaces the earlier one.
+        val withTrailingDuplicate = clean + NavPoint(LocalDate.of(2025, 1, 1), 150.0)
+        val trailingClean = clean.dropLast(1) + NavPoint(LocalDate.of(2025, 1, 1), 150.0)
+        assertEquals(trailingClean, FinanceMath.cleanPositiveNavByDate(withTrailingDuplicate))
+        assertEquals(
+            FinanceMath.calculateReturnsSummary(trailingClean),
+            FinanceMath.calculateReturnsSummary(withTrailingDuplicate)
+        )
+        assertEquals(trailingClean, FinanceMath.filterByRange(withTrailingDuplicate, TimeRange.MAX))
+        assertEquals(
+            FinanceMath.normalizeSeriesTo100(trailingClean),
+            FinanceMath.normalizeSeriesTo100(withTrailingDuplicate)
+        )
+
+        // Invalid (non-positive/non-finite) later duplicates are ignored before last-wins dedupe,
+        // so they must not shadow a valid point for any series helper.
+        for (invalid in listOf(0.0, -5.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+            val withInvalidTrailing = clean + NavPoint(LocalDate.of(2025, 1, 1), invalid)
+            assertEquals(clean, FinanceMath.filterByRange(withInvalidTrailing, TimeRange.MAX))
+            assertEquals(
+                FinanceMath.calculateReturnsSummary(clean),
+                FinanceMath.calculateReturnsSummary(withInvalidTrailing)
+            )
+            assertEquals(
+                FinanceMath.normalizeSeriesTo100(clean),
+                FinanceMath.normalizeSeriesTo100(withInvalidTrailing)
+            )
+            assertEquals(
+                120.0,
+                FinanceMath.interpolateNavAtDate(withInvalidTrailing, LocalDate.of(2025, 1, 1))!!,
+                1e-6
+            )
+        }
+        assertEquals(
+            FinanceMath.calculateRangeReturn(clean, TimeRange.ONE_YEAR),
+            FinanceMath.calculateRangeReturn(withLeadingDuplicate, TimeRange.ONE_YEAR)
+        )
+
+        val start = LocalDate.of(2024, 1, 1)
+        val monthly = (0..12).map { m -> NavPoint(start.plusMonths(m.toLong()), 100.0 + m) }
+        val monthlyWithLeadingDuplicate = listOf(NavPoint(start, 999.0)) + monthly
+        assertEquals(
+            FinanceMath.simulateSip(1, "Clean", monthly, 1000.0, start, LocalDate.of(2025, 1, 1)),
+            FinanceMath.simulateSip(1, "Clean", monthlyWithLeadingDuplicate, 1000.0, start, LocalDate.of(2025, 1, 1))
+        )
+        assertEquals(
+            FinanceMath.simulateLumpsum(1, "Clean", monthly, 1000.0, start, LocalDate.of(2025, 1, 1)),
+            FinanceMath.simulateLumpsum(1, "Clean", monthlyWithLeadingDuplicate, 1000.0, start, LocalDate.of(2025, 1, 1))
+        )
+    }
+
+    @Test
+    fun dedupeLastWinsSortedByKeepsLastForDuplicateKeysAndSorts() {
+        val items = listOf("b" to 2, "a" to 1, "b" to 3)
+        assertEquals(
+            listOf("a" to 1, "b" to 3),
+            dedupeLastWinsSortedBy(items) { it.first }
+        )
+    }
+
+    @Test
+    fun normalizeRollingReturnSummaryDedupesLastWinsAndFinite() {
+        val start = LocalDate.of(2023, 1, 1)
+        val history = (0..24).map { m -> NavPoint(start.plusMonths(m.toLong()), 100.0 + m * 2.0) }
+        val summary = FinanceMath.calculateRollingReturns(history, RollingWindow.ONE_YEAR)!!
+        val first = summary.points.first()
+        val dirty = summary.copy(
+            points = listOf(
+                first.copy(returnPercent = 999.0), // earlier duplicate must lose
+                *summary.points.toTypedArray(),
+                RollingReturnPoint(first.startDate, first.endDate, Double.NaN),
+                RollingReturnPoint(first.startDate, first.endDate, Double.POSITIVE_INFINITY)
+            )
+        )
+        assertEquals(summary, FinanceMath.normalizeRollingReturnSummary(dirty))
+        assertEquals(summary, FinanceMath.normalizeRollingReturnSummary(summary))
+    }
+
+    @Test
+    fun chartSanitizersDedupeLastWinsAndDropNonFinite() {
+        val d1 = DrawdownPoint(LocalDate.of(2024, 1, 1), -10.0, 100.0, 90.0)
+        val d2 = DrawdownPoint(LocalDate.of(2024, 2, 1), -5.0, 120.0, 114.0)
+        val dirtyDrawdown = listOf(
+            d2,
+            d1.copy(drawdownPercent = -99.0), // earlier duplicate must lose
+            d1,
+            DrawdownPoint(LocalDate.of(2024, 3, 1), Double.NaN, 120.0, 100.0)
+        )
+        assertEquals(listOf(d1, d2), cleanDrawdownPoints(dirtyDrawdown))
+
+        val s1 = SimulationPoint(LocalDate.of(2024, 1, 1), 100.0, 110.0)
+        val s2 = SimulationPoint(LocalDate.of(2024, 2, 1), 200.0, 220.0)
+        val dirtySimulation = listOf(
+            s2,
+            s1.copy(value = 999.0), // earlier duplicate must lose
+            s1,
+            SimulationPoint(LocalDate.of(2024, 3, 1), 300.0, Double.POSITIVE_INFINITY)
+        )
+        assertEquals(listOf(s1, s2), cleanSimulationPoints(dirtySimulation))
+
+        val r1 = RollingReturnPoint(LocalDate.of(2023, 1, 1), LocalDate.of(2024, 1, 1), 10.0)
+        val r2 = RollingReturnPoint(LocalDate.of(2023, 2, 1), LocalDate.of(2024, 2, 1), 12.0)
+        val dirtyRolling = listOf(
+            r2,
+            r1.copy(returnPercent = 99.0), // earlier duplicate must lose
+            r1,
+            RollingReturnPoint(LocalDate.of(2023, 3, 1), LocalDate.of(2024, 3, 1), Double.NaN)
+        )
+        assertEquals(listOf(r1, r2), cleanRollingReturnPoints(dirtyRolling))
+    }
+
+    @Test
+    fun directRegularHistoryGateUsesCleanedHistories() {
+        val valid = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 100.0),
+            NavPoint(LocalDate.of(2024, 2, 1), 110.0)
+        )
+        val invalid = listOf(
+            NavPoint(LocalDate.of(2024, 1, 1), 0.0),
+            NavPoint(LocalDate.of(2024, 2, 1), Double.NaN),
+            NavPoint(LocalDate.of(2024, 3, 1), Double.POSITIVE_INFINITY)
+        )
+        assertNull(cleanDirectRegularHistories(invalid, invalid))
+        val prepared = cleanDirectRegularHistories(invalid + valid, invalid)
+        assertNotNull(prepared)
+        assertEquals(valid, prepared!!.first)
+        assertEquals(emptyList<NavPoint>(), prepared.second)
     }
 
     @Test

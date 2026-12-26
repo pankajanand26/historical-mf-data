@@ -147,7 +147,7 @@ internal fun buildCategoryPeerSchemesQuery(
 }
 
 /**
- * Batched month-end peer NAV query: one last positive NAV per scheme/calendar month.
+ * Batched month-end peer NAV query: one last positive finite NAV per scheme/calendar month.
  * Feeds the category-average overlay without loading full daily peer histories.
  */
 internal fun buildMonthEndNavHistoriesQuery(schemeCodes: List<Int>): Pair<String, Array<String>> {
@@ -159,10 +159,10 @@ internal fun buildMonthEndNavHistoriesQuery(schemeCodes: List<Int>): Pair<String
         INNER JOIN (
             SELECT scheme_code, substr(date, 1, 7) AS ym, MAX(date) AS max_date
             FROM nav_data
-            WHERE scheme_code IN ($placeholders) AND nav > 0
+            WHERE scheme_code IN ($placeholders) AND nav > 0 AND ${finiteNavSql("nav")}
             GROUP BY scheme_code, substr(date, 1, 7)
         ) m ON m.scheme_code = n.scheme_code AND m.max_date = n.date
-        WHERE n.nav > 0
+        WHERE n.nav > 0 AND ${finiteNavSql("n.nav")}
         ORDER BY n.scheme_code ASC, n.date ASC
     """.trimIndent()
     return sql to schemeCodes.map { it.toString() }.toTypedArray()
@@ -194,7 +194,7 @@ internal fun buildPeerReturnWindowsQuery(
         SELECT n.scheme_code, n.date, n.nav
         FROM nav_data n
         WHERE n.scheme_code IN ($placeholders)
-          AND n.nav > 0
+          AND n.nav > 0 AND ${finiteNavSql("n.nav")}
           AND (${dateClauses.joinToString(" OR ")})
         ORDER BY n.scheme_code ASC, n.date ASC
     """.trimIndent()

@@ -80,12 +80,15 @@ jobs:
           TAG: android-v1.6.10
           APK_PATH: app/build/outputs/apk/debug/MFExplorer-debug.apk
         run: |
+          RELEASE_TITLE="MF Explorer Android v1.6.10"
+          RELEASE_NOTES="Rolling Returns fixes (#14): return-distribution buckets now use window-specific edges (1M/3M/6M tightened, 1Y/3Y/5Y annual-scale unchanged, top bucket >= edge); calculateRollingReturns() deduplicates duplicate NAV dates (last-in-input-wins, the unified duplicate-date policy); zero-return windows count as non-negative consistently with the 0-based bucket, the renamed Non-negative detail tile, and the >=0 compare legend. Adds boundary, duplicate-date, zero-return, and 3Y/5Y edge tests. Bumped v1.6.10 (versionCode 18). Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_PATH" --clobber
+            gh release edit "$TAG" --title "$RELEASE_TITLE" --notes "$RELEASE_NOTES"
           else
             gh release create "$TAG" "$APK_PATH" \
               --target "$GITHUB_SHA" \
               --latest=false \
-              --title "MF Explorer Android v1.6.10" \
-              --notes "Rolling Returns fixes (#14): return-distribution buckets now use window-specific edges (1M/3M/6M tightened, 1Y/3Y/5Y annual-scale unchanged, top bucket >= edge); calculateRollingReturns() deduplicates duplicate NAV dates using the same first-in-input policy as calculateRiskMetrics(); zero-return windows count as non-negative consistently with the 0-based bucket, the renamed Non-negative detail tile, and the >=0 compare legend. Adds boundary, duplicate-date, zero-return, and 3Y/5Y edge tests. Bumped v1.6.10 (versionCode 18). Built from branch feat/android-app (commit ${GITHUB_SHA::7})."
+              --title "$RELEASE_TITLE" \
+              --notes "$RELEASE_NOTES"
           fi
