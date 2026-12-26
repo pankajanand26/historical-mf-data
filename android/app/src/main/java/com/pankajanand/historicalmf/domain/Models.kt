@@ -523,10 +523,11 @@ enum class ThemeMode(val key: String, val label: String) {
  * Rolling windows and the return-distribution bucket edges that suit each horizon.
  * [bucketEdgesPercent] are ascending lower bounds for non-negative buckets; the final
  * bucket is open-ended (`>= last edge`), and a separate `< 0%` bucket comes first.
- * Short absolute-return windows use tighter edges than annualized windows so small
- * monthly/quarterly moves are not collapsed into a single annual-scale bucket.
- * The 6M top edge stays at the 1Y value (20%) because half-year absolute moves already
- * approach annual magnitudes; edges are deliberately round numbers, not sqrt-time scaled.
+ * Edges are empirically tuned per horizon against rolling-return distributions from
+ * the bundled Growth-plan NAV history, using integral round-number percentages that
+ * spread observations across all six buckets. Short absolute-return windows stay
+ * tighter than annualized windows, and 6M has its own top edge above 20% so
+ * half-year absolute moves between 20% and 25% get their own bucket.
  */
 enum class RollingWindow(
     val label: String,
@@ -534,12 +535,12 @@ enum class RollingWindow(
     val annualized: Boolean,
     val bucketEdgesPercent: List<Double>
 ) {
-    ONE_MONTH("1M", 1, false, listOf(0.0, 1.0, 2.0, 4.0, 6.0)),
-    THREE_MONTHS("3M", 3, false, listOf(0.0, 3.0, 6.0, 9.0, 12.0)),
-    SIX_MONTHS("6M", 6, false, listOf(0.0, 5.0, 10.0, 15.0, 20.0)),
-    ONE_YEAR("1Y", 12, false, listOf(0.0, 8.0, 12.0, 15.0, 20.0)),
-    THREE_YEARS("3Y", 36, true, listOf(0.0, 8.0, 12.0, 15.0, 20.0)),
-    FIVE_YEARS("5Y", 60, true, listOf(0.0, 8.0, 12.0, 15.0, 20.0))
+    ONE_MONTH("1M", 1, false, listOf(0.0, 1.0, 2.0, 4.0, 7.0)),
+    THREE_MONTHS("3M", 3, false, listOf(0.0, 3.0, 6.0, 10.0, 15.0)),
+    SIX_MONTHS("6M", 6, false, listOf(0.0, 5.0, 10.0, 15.0, 25.0)),
+    ONE_YEAR("1Y", 12, false, listOf(0.0, 5.0, 10.0, 20.0, 35.0)),
+    THREE_YEARS("3Y", 36, true, listOf(0.0, 8.0, 13.0, 17.0, 22.0)),
+    FIVE_YEARS("5Y", 60, true, listOf(0.0, 9.0, 13.0, 16.0, 20.0))
 }
 
 data class RollingReturnPoint(

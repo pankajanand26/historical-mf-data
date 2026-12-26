@@ -806,7 +806,7 @@ class FinanceMathTest {
 
     @Test
     fun oneMonthRollingReturnsUseWindowSpecificBuckets() {
-        val monthlyReturns = listOf(-0.01, 0.005, 0.0, 0.015, 0.03, 0.05, 0.07)
+        val monthlyReturns = listOf(-0.01, 0.005, 0.0, 0.015, 0.03, 0.05, 0.075)
         var nav = 100.0
         var date = LocalDate.of(2024, 1, 1)
         val history = mutableListOf(NavPoint(date, nav))
@@ -820,7 +820,7 @@ class FinanceMathTest {
 
         assertNotNull(summary)
         assertEquals(
-            listOf("< 0%", "0–1%", "1–2%", "2–4%", "4–6%", "≥ 6%"),
+            listOf("< 0%", "0–1%", "1–2%", "2–4%", "4–7%", "≥ 7%"),
             summary!!.buckets.map { it.label }
         )
         assertEquals(listOf(1, 2, 1, 1, 1, 1), summary.buckets.map { it.count })
@@ -835,28 +835,28 @@ class FinanceMathTest {
         }
 
         assertEquals(
-            listOf("< 0%", "0–1%", "1–2%", "2–4%", "4–6%", "≥ 6%"),
+            listOf("< 0%", "0–1%", "1–2%", "2–4%", "4–7%", "≥ 7%"),
             FinanceMath.calculateRollingReturns(history, RollingWindow.ONE_MONTH)!!.buckets.map { it.label }
         )
         assertEquals(
-            listOf("< 0%", "0–3%", "3–6%", "6–9%", "9–12%", "≥ 12%"),
+            listOf("< 0%", "0–3%", "3–6%", "6–10%", "10–15%", "≥ 15%"),
             FinanceMath.calculateRollingReturns(history, RollingWindow.THREE_MONTHS)!!.buckets.map { it.label }
         )
         assertEquals(
-            listOf("< 0%", "0–5%", "5–10%", "10–15%", "15–20%", "≥ 20%"),
+            listOf("< 0%", "0–5%", "5–10%", "10–15%", "15–25%", "≥ 25%"),
             FinanceMath.calculateRollingReturns(history, RollingWindow.SIX_MONTHS)!!.buckets.map { it.label }
         )
         assertEquals(
-            listOf("< 0%", "0–8%", "8–12%", "12–15%", "15–20%", "≥ 20%"),
+            listOf("< 0%", "0–5%", "5–10%", "10–20%", "20–35%", "≥ 35%"),
             FinanceMath.calculateRollingReturns(history, RollingWindow.ONE_YEAR)!!.buckets.map { it.label }
         )
-        // Annualized windows keep the annual-scale edges regardless of horizon length.
+        // Annualized windows use annual-return-scale edges, tuned separately per horizon.
         assertEquals(
-            listOf("< 0%", "0–8%", "8–12%", "12–15%", "15–20%", "≥ 20%"),
+            listOf("< 0%", "0–8%", "8–13%", "13–17%", "17–22%", "≥ 22%"),
             FinanceMath.calculateRollingReturns(history, RollingWindow.THREE_YEARS)!!.buckets.map { it.label }
         )
         assertEquals(
-            listOf("< 0%", "0–8%", "8–12%", "12–15%", "15–20%", "≥ 20%"),
+            listOf("< 0%", "0–9%", "9–13%", "13–16%", "16–20%", "≥ 20%"),
             FinanceMath.calculateRollingReturns(history, RollingWindow.FIVE_YEARS)!!.buckets.map { it.label }
         )
     }
@@ -883,9 +883,13 @@ class FinanceMathTest {
     @Test
     fun rollingBucketEdgesAreLowerInclusiveAtExactEdges() {
         // NAV resets make each 1M step an exact edge return computed from 10000:
-        // +1%, -0.99%, +2%, -1.96%, +6%, -5.66%. Exact-edge returns must land in the
-        // bucket starting at that edge, not the one below it.
-        val navs = listOf(10000.0, 10100.0, 10000.0, 10200.0, 10000.0, 10600.0, 10000.0)
+        // +1%, -0.99%, +2%, -1.96%, +4%, -3.85%, +7%, -6.54%. Exact-edge returns
+        // must land in the bucket starting at that edge, not the one below it,
+        // with the negative steps collected in the separate < 0% bucket.
+        val navs = listOf(
+            10000.0, 10100.0, 10000.0, 10200.0, 10000.0, 10400.0,
+            10000.0, 10700.0, 10000.0
+        )
         val history = navs.mapIndexed { i, nav ->
             NavPoint(LocalDate.of(2024, 1, 1).plusMonths(i.toLong()), nav)
         }
@@ -893,25 +897,65 @@ class FinanceMathTest {
         val summary = FinanceMath.calculateRollingReturns(history, RollingWindow.ONE_MONTH)
 
         assertNotNull(summary)
-        assertEquals(listOf(3, 0, 1, 1, 0, 1), summary!!.buckets.map { it.count })
+        assertEquals(listOf(4, 0, 1, 1, 1, 1), summary!!.buckets.map { it.count })
     }
 
     @Test
-    fun oneYearReturnAtExactlyTwentyPercentLandsInTopBucket() {
-        // Two 1Y windows of exactly +20% (10000 -> 12000): lower-inclusive top edge.
-        val history = (0..13).map { m ->
+    fun oneYearBucketEdgesAreLowerInclusiveAtTwentyAndThirtyFivePercent() {
+        // 27 monthly points with NAV plateaus at 12000 (m = 12, 13) and 13500
+        // (m = 25, 26) yield 15 1Y windows: +20% lands in the lower-inclusive
+        // interior bucket 20–35% (2 windows), 0% in 0–5% (10), -16.67% in < 0%
+        // (1), +12.5% in 10–20% (1), and exactly +35% in the top bucket ≥ 35% (1).
+        val history = (0..26).map { m ->
             NavPoint(
-                LocalDate.of(2024, 1, 1).plusMonths(m.toLong()),
-                if (m >= 12) 12000.0 else 10000.0
+                LocalDate.of(2023, 1, 1).plusMonths(m.toLong()),
+                when (m) {
+                    12, 13 -> 12000.0
+                    25, 26 -> 13500.0
+                    else -> 10000.0
+                }
             )
         }
 
         val summary = FinanceMath.calculateRollingReturns(history, RollingWindow.ONE_YEAR)
 
         assertNotNull(summary)
-        assertEquals(2, summary!!.points.size)
-        assertEquals(listOf(0, 0, 0, 0, 0, 2), summary.buckets.map { it.count })
-        assertEquals(100.0, summary.nonNegativePercent, 1e-6)
+        assertEquals(15, summary!!.points.size)
+        assertEquals(listOf(1, 10, 0, 1, 2, 1), summary.buckets.map { it.count })
+        assertEquals(14, summary.nonNegativeCount)
+        assertEquals(1, summary.negativeCount)
+        assertEquals(1400.0 / 15.0, summary.nonNegativePercent, 1e-6)
+        assertEquals(100.0, summary.buckets.sumOf { it.percent }, 1e-6)
+    }
+
+    @Test
+    fun rollingWindowBucketEdgesAreIntegralIncreasingAndLabelsFitUiColumn() {
+        // 73 monthly points (6 years) so every window, including annualized 3Y/5Y, resolves.
+        val history = (0..72).map { m ->
+            NavPoint(LocalDate.of(2024, 1, 1).plusMonths(m.toLong()), 100.0 + m)
+        }
+
+        for (window in RollingWindow.entries) {
+            val edges = window.bucketEdgesPercent
+            assertEquals(5, edges.size)
+            assertEquals(0.0, edges.first(), 0.0)
+            edges.forEach { edge ->
+                assertTrue(edge.isFinite())
+                assertEquals(edge.toLong().toDouble(), edge, 0.0)
+            }
+            assertTrue(edges.zipWithNext().all { (a, b) -> a < b })
+
+            val summary = FinanceMath.calculateRollingReturns(history, window)
+            assertNotNull(summary)
+            assertEquals(6, summary!!.buckets.size)
+            assertEquals("< 0%", summary.buckets.first().label)
+            assertTrue(summary.buckets.last().label.startsWith("≥ "))
+            summary.buckets.forEach { bucket ->
+                assertTrue("label '${bucket.label}' too long for the 46.dp column", bucket.label.length <= 6)
+            }
+            assertEquals(summary.points.size, summary.buckets.sumOf { it.count })
+            assertEquals(100.0, summary.buckets.sumOf { it.percent }, 1e-6)
+        }
     }
 
     @Test
