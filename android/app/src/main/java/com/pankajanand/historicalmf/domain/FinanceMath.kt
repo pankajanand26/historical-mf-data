@@ -52,6 +52,16 @@ internal fun cleanSimulationPoints(points: List<SimulationPoint>): List<Simulati
  * return analytics with [Scheme.supportsTotalReturnAnalytics] so non-Growth plans are
  * labelled/shown as NAV price history rather than treated as total returns.
  *
+ * Annualization conventions (kept deliberately separate):
+ * - CAGR and XIRR discount ACTUAL elapsed days over 365 — the Excel / standard XIRR
+ *   convention ([RETURN_DAYS_PER_YEAR]); a leap-year span is 366/365 years.
+ * - Volatility/downside-deviation annualize the observation frequency with a 365.25
+ *   average-year sampling rate (periods per year from the average NAV gap).
+ * - freefincal capture/consistency CAGRs keep their monthly (prod)^(12/N) compounding.
+ * - Duration display (Fall/Recovery/Total underwater time) uses 365.25 average years.
+ * Sharpe/Sortino/Calmar shift slightly with the CAGR convention; nothing is persisted,
+ * so no data migration is involved.
+ *
  * Every NAV series helper applies one duplicate-date policy: non-positive/non-finite NAVs are
  * ignored first, then the last valid point for a date wins ([cleanPositiveNavByDate], sorted via
  * [dedupeLastWinsSortedBy]). This matches chart interpolation/plotting and, for valid ingested
@@ -60,6 +70,9 @@ internal fun cleanSimulationPoints(points: List<SimulationPoint>): List<Simulati
  */
 object FinanceMath {
 
+    /** Days per year used to discount CAGR/XIRR cash flows: actual elapsed days ÷ 365 (Excel/standard XIRR convention). */
+    const val RETURN_DAYS_PER_YEAR = 365.0
+
     // ~1 year allowing for weekend/holiday drift at a calendar-year range boundary.
     private const val MIN_RISK_RATIO_DAYS = 360L
     private const val MIN_RISK_RATIO_OBSERVATIONS = 5
@@ -67,7 +80,10 @@ object FinanceMath {
     private const val MAX_SIP_FORWARD_NAV_DAYS = 5L
     // Period-return baselines must sit close to the calendar target: this tolerates monthly
     // seed cadence plus weekends/holidays, while rejecting multi-month NAV gaps as stale.
-    const val MAX_PERIOD_BASELINE_STALENESS_DAYS = 45L
+    // The value is owned by PeriodSelection (single ownership of period/baseline selection);
+    // this public const stays as the alias existing callers (peer-returns SQL window,
+    // calendar-year boundaries) and tests were written against.
+    const val MAX_PERIOD_BASELINE_STALENESS_DAYS = PeriodSelection.MAX_PERIOD_BASELINE_STALENESS_DAYS
     // Weekend/holiday drift allowed at an exact calendar boundary (Jan 1 / Dec 31): a first
     // NAV a few days after Jan 1, or a last NAV a few days before Dec 31, still covers the
     // boundary. Mid-month starts/ends exceed this and stay partial.
@@ -84,9 +100,14 @@ object FinanceMath {
         return ((endNav - startNav) / startNav) * 100.0
     }
 
+    /**
+     * Compound annual growth rate over the ACTUAL elapsed days, discounted at
+     * [RETURN_DAYS_PER_YEAR] = 365 days per year (Excel/standard XIRR convention):
+     * a 366-day leap span is 366/365 years, not 366/365.25.
+     */
     fun calculateCagr(startNav: Double, endNav: Double, days: Long): Double? {
         if (startNav <= 0.0 || endNav <= 0.0 || days <= 0L) return null
-        val years = days / 365.25
+        val years = days / RETURN_DAYS_PER_YEAR
         return ((endNav / startNav).pow(1.0 / years) - 1.0) * 100.0
     }
 
@@ -100,64 +121,37 @@ object FinanceMath {
             .filter { it.date.isBefore(beforeDate) }
             .maxByOrNull { it.nav }
 
-    fun filterByRange(points: List<NavPoint>, range: TimeRange): List<NavPoint> {
-        val sorted = cleanPositiveNavByDate(points)
-        if (sorted.isEmpty()) return emptyList()
-        val months = range.months ?: return sorted
-        val cutoff = sorted.last().date.minusMonths(months)
-        val filtered = sorted.filter { !it.date.isBefore(cutoff) }
-        return if (filtered.size >= 2) filtered else sorted.takeLast(minOf(2, sorted.size))
+    /**
+     * Chart/risk point slice for [range]: points on/after the cutoff (latest clean
+     * NAV minus [TimeRange.months]), falling back to the last two points when
+     * fewer than two survive. MAX returns the full cleaned series. Delegates to
+     * [PeriodSelection.selectRange], whose range slice is independent of the
+     * return baseline used by [calculateRangeReturn] for the same range.
+     */
+    fun filterByRange(points: List<NavPoint>, range: TimeRange): List<NavPoint> =
+        selectRange(points, range).rangePoints
+
+    /**
+     * One range selection: the chart/risk point slice plus the resolved period return
+     * for the same range, so screens resolve a selected range exactly once instead of
+     * re-filtering and re-baselining the same series separately.
+     */
+    data class RangeSelection(
+        val rangePoints: List<NavPoint>,
+        val periodReturn: PeriodReturn?
+    )
+
+    /**
+     * Public range selection for screens: returns both [filterByRange]'s point slice
+     * and [calculateRangeReturn]'s period return from one shared selection pass.
+     */
+    fun selectRange(points: List<NavPoint>, range: TimeRange): RangeSelection {
+        val selection = PeriodSelection.selectRange(points, range)
+        return RangeSelection(rangePoints = selection.rangePoints, periodReturn = selection.periodReturn)
     }
 
-    private fun findPeriodBaseline(
-        points: List<NavPoint>,
-        endDate: LocalDate,
-        months: Long
-    ): NavPoint? {
-        val targetDate = endDate.minusMonths(months)
-        fun withinTolerance(point: NavPoint?): Boolean =
-            point != null &&
-                abs(ChronoUnit.DAYS.between(targetDate, point.date)) <= MAX_PERIOD_BASELINE_STALENESS_DAYS
-
-        // Prefer the conventional on-or-before baseline; fall back to the first NAV after the
-        // target when the prior NAV is stale (sparse history) or history starts just after it.
-        val before = points.lastOrNull { !it.date.isAfter(targetDate) }
-        if (withinTolerance(before)) return before
-        val after = points.firstOrNull { !it.date.isBefore(targetDate) }
-        if (withinTolerance(after)) return after
-        return null
-    }
-
-    private fun buildPeriodReturn(
-        start: NavPoint,
-        end: NavPoint,
-        annualize: Boolean
-    ): PeriodReturn? {
-        val days = ChronoUnit.DAYS.between(start.date, end.date)
-        if (days <= 0L) return null
-        val absolute = calculateAbsoluteReturn(start.nav, end.nav) ?: return null
-        val cagr = if (days >= 365L) calculateCagr(start.nav, end.nav, days) else null
-        val reported = if (annualize) cagr ?: return null else absolute
-        return PeriodReturn(
-            startDate = start.date,
-            endDate = end.date,
-            days = days,
-            startNav = start.nav,
-            endNav = end.nav,
-            absoluteReturnPercent = absolute,
-            cagrPercent = cagr,
-            returnPercent = reported,
-            isAnnualized = annualize
-        )
-    }
-
-    fun calculatePeriodReturnDetails(points: List<NavPoint>, months: Long): PeriodReturn? {
-        val sorted = cleanPositiveNavByDate(points)
-        if (sorted.size < 2) return null
-        val end = sorted.last()
-        val start = findPeriodBaseline(sorted, end.date, months) ?: return null
-        return buildPeriodReturn(start, end, annualize = months > 12L)
-    }
+    fun calculatePeriodReturnDetails(points: List<NavPoint>, months: Long): PeriodReturn? =
+        PeriodSelection.selectFinitePeriod(points, months)
 
     fun calculatePeriodReturn(points: List<NavPoint>, months: Long): Pair<Double, Long>? {
         val detail = calculatePeriodReturnDetails(points, months) ?: return null
@@ -166,19 +160,11 @@ object FinanceMath {
 
     /**
      * Shared period-return helper for the chart hero and historical returns tiles.
-     * Uses the same baseline rules as [calculateReturnsSummary] for every finite range.
+     * Uses the same baseline rules as [calculateReturnsSummary] for every finite
+     * range, and for MAX measures the actual first-to-last clean NAV window.
      */
-    fun calculateRangeReturn(points: List<NavPoint>, range: TimeRange): PeriodReturn? {
-        val sorted = cleanPositiveNavByDate(points)
-        if (sorted.size < 2) return null
-        val months = range.months ?: run {
-            val start = sorted.first()
-            val end = sorted.last()
-            val days = ChronoUnit.DAYS.between(start.date, end.date)
-            return buildPeriodReturn(start, end, annualize = days >= 365L)
-        }
-        return calculatePeriodReturnDetails(sorted, months)
-    }
+    fun calculateRangeReturn(points: List<NavPoint>, range: TimeRange): PeriodReturn? =
+        selectRange(points, range).periodReturn
 
     fun calculateReturnsSummary(rawPoints: List<NavPoint>): ReturnsSummary {
         val points = cleanPositiveNavByDate(rawPoints)
@@ -194,15 +180,31 @@ object FinanceMath {
             calculateAbsoluteReturn(first.nav, last.nav)
         }
 
+        // Resolve each finite period once; the scalar tile and the per-period
+        // metadata entry come from the same PeriodReturn instance.
+        val periodReturns = LinkedHashMap<TimeRange, PeriodReturn>()
+        fun period(range: TimeRange): PeriodReturn? {
+            val detail = PeriodSelection.selectFinitePeriodOnCleanedPoints(points, range.months!!)
+            if (detail != null) periodReturns[range] = detail
+            return detail
+        }
+
         return ReturnsSummary(
-            oneMonth = calculatePeriodReturn(points, 1)?.first,
-            threeMonths = calculatePeriodReturn(points, 3)?.first,
-            sixMonths = calculatePeriodReturn(points, 6)?.first,
-            oneYear = calculatePeriodReturn(points, 12)?.first,
-            threeYearsCagr = calculatePeriodReturn(points, 36)?.first,
-            fiveYearsCagr = calculatePeriodReturn(points, 60)?.first,
+            oneMonth = period(TimeRange.ONE_MONTH)?.returnPercent,
+            threeMonths = period(TimeRange.THREE_MONTHS)?.returnPercent,
+            sixMonths = period(TimeRange.SIX_MONTHS)?.returnPercent,
+            oneYear = period(TimeRange.ONE_YEAR)?.returnPercent,
+            threeYearsCagr = period(TimeRange.THREE_YEARS)?.returnPercent,
+            fiveYearsCagr = period(TimeRange.FIVE_YEARS)?.returnPercent,
             maxReturn = maxReturn,
-            maxIsAnnualized = maxIsAnnualized
+            maxIsAnnualized = maxIsAnnualized,
+            periodReturns = periodReturns,
+            // Top-level metadata describes MAX: actual first/last clean NAV and
+            // elapsed days. A populated summary always covers its own MAX window.
+            startDate = first.date,
+            endDate = last.date,
+            days = totalDays,
+            isCompletePeriod = true
         )
     }
 
@@ -385,6 +387,8 @@ object FinanceMath {
                 val mean = logReturns.average()
                 val variance = logReturns.sumOf { (it - mean).pow(2) } / (logReturns.size - 1)
                 val avgGapDays = dayGaps.average()
+                // Sampling annualization (NOT return discounting): a 365.25-day average
+                // year converts the observation frequency to periods per year.
                 val periodsPerYear = (365.25 / avgGapDays).coerceIn(1.0, 252.0)
                 val vol = sqrt(variance * periodsPerYear) * 100.0
                 volatility = vol
@@ -458,7 +462,9 @@ object FinanceMath {
         val fundStartDate: LocalDate,
         val fundEndDate: LocalDate,
         val benchStartDate: LocalDate,
-        val benchEndDate: LocalDate
+        val benchEndDate: LocalDate,
+        /** Monthly returns a fully covered window would produce. */
+        val expectedReturns: Long
     )
 
     /**
@@ -508,6 +514,11 @@ object FinanceMath {
 
         val commonMonths = fByYm.keys.intersect(bByYm.keys).sorted()
         val filteredMonths = filterCommonMonthsForPeriod(commonMonths, periodMonths) ?: return null
+        // A fully covered window produces exactly the requested number of returns;
+        // MAX's ceiling is the calendar month span of the covered window, so any
+        // skipped interior month is detectable as an incomplete period.
+        val expectedReturns = periodMonths
+            ?: ChronoUnit.MONTHS.between(filteredMonths.first(), filteredMonths.last())
 
         val returns = ArrayList<AlignedMonthlyReturn>(filteredMonths.size - 1)
         var fundStartDate: LocalDate? = null
@@ -539,7 +550,8 @@ object FinanceMath {
             fundStartDate = fundStartDate ?: return null,
             fundEndDate = fundEndDate ?: return null,
             benchStartDate = benchStartDate ?: return null,
-            benchEndDate = benchEndDate ?: return null
+            benchEndDate = benchEndDate ?: return null,
+            expectedReturns = expectedReturns
         )
     }
 
@@ -625,7 +637,10 @@ object FinanceMath {
             downsideCaptureRatioPct = dcr,
             captureRatio = captureRatio,
             fundUlcerIndex = calculateUlcerIndex(fSub),
-            benchUlcerIndex = calculateUlcerIndex(bSub)
+            benchUlcerIndex = calculateUlcerIndex(bSub),
+            requestedMonths = periodMonths,
+            days = ChronoUnit.DAYS.between(aligned.fundStartDate, aligned.fundEndDate),
+            isCompletePeriod = monthly.size.toLong() == aligned.expectedReturns
         )
     }
 
@@ -1110,57 +1125,61 @@ object FinanceMath {
             return emptyDirectRegularComparison(directScheme, regularScheme, isViewingDirect)
         }
         val (alignedDirect, alignedRegular) = aligned
-        val dRet = calculateReturnsSummary(alignedDirect)
-        val rRet = calculateReturnsSummary(alignedRegular)
+
+        // Paired period details on the shared date axis, so each gap value and its
+        // period metadata come from the same window for both plans.
+        val d1 = calculatePeriodReturnDetails(alignedDirect, 12L)
+        val r1 = calculatePeriodReturnDetails(alignedRegular, 12L)
+        val d3 = calculatePeriodReturnDetails(alignedDirect, 36L)
+        val r3 = calculatePeriodReturnDetails(alignedRegular, 36L)
+        val d5 = calculatePeriodReturnDetails(alignedDirect, 60L)
+        val r5 = calculatePeriodReturnDetails(alignedRegular, 60L)
 
         val commonEnd = alignedDirect.last().date
         val start5Y = commonEnd.minusYears(5)
-        // Both plans must actually cover the full 5Y window; otherwise a shorter
-        // backtest would be mislabeled as 5Y actual in the UI. The aligned lists
-        // share identical dates, so one check covers both plans. Besides the
-        // first NAV not starting after start5Y, the first NAV on/after start5Y
-        // (where the simulations actually begin) must sit within the period
-        // baseline tolerance — a sparse gap straddling start5Y would otherwise
-        // silently shrink the "5Y" backtest by months.
-        val firstOnOrAfter5Y = alignedDirect.firstOrNull { !it.date.isBefore(start5Y) }
-        val hasFullFiveYearWindow = !alignedDirect.first().date.isAfter(start5Y) &&
-            firstOnOrAfter5Y != null &&
-            ChronoUnit.DAYS.between(start5Y, firstOnOrAfter5Y.date) <= MAX_PERIOD_BASELINE_STALENESS_DAYS
+        // The 5Y backtests always run on the requested window (unclamped); each
+        // simulator selects its own effective start and reports completeness, so
+        // a late-starting or truncated window is disclosed instead of silently
+        // dropped, and the value fields below are gated on that completeness.
+        val dLs = simulateLumpsum(directScheme.schemeCode, directScheme.schemeName, alignedDirect, 100_000.0, start5Y, commonEnd)
+        val rLs = simulateLumpsum(regularScheme.schemeCode, regularScheme.schemeName, alignedRegular, 100_000.0, start5Y, commonEnd)
+        val dSip = simulateSip(directScheme.schemeCode, directScheme.schemeName, alignedDirect, 10_000.0, start5Y, commonEnd)
+        val rSip = simulateSip(regularScheme.schemeCode, regularScheme.schemeName, alignedRegular, 10_000.0, start5Y, commonEnd)
 
-        val dLs = if (hasFullFiveYearWindow) {
-            simulateLumpsum(directScheme.schemeCode, directScheme.schemeName, alignedDirect, 100_000.0, start5Y, commonEnd)
-        } else null
-        val rLs = if (hasFullFiveYearWindow) {
-            simulateLumpsum(regularScheme.schemeCode, regularScheme.schemeName, alignedRegular, 100_000.0, start5Y, commonEnd)
-        } else null
-        val dSip = if (hasFullFiveYearWindow) {
-            simulateSip(directScheme.schemeCode, directScheme.schemeName, alignedDirect, 10_000.0, start5Y, commonEnd)
-        } else null
-        val rSip = if (hasFullFiveYearWindow) {
-            simulateSip(regularScheme.schemeCode, regularScheme.schemeName, alignedRegular, 10_000.0, start5Y, commonEnd)
-        } else null
+        // The aligned lists share identical dates, so one coverage check serves both
+        // plans: the window must not start after start5Y, and the first NAV on/after
+        // start5Y must sit within the period baseline tolerance.
+        val p = PeriodSelection.hasFullWindowCoverage(alignedDirect, commonEnd, 60L) &&
+            d5 != null && r5 != null && d5.isCompletePeriod && r5.isCompletePeriod
+        val l = dLs != null && rLs != null && dLs.isCompletePeriod && rLs.isCompletePeriod
+        val s = dSip != null && rSip != null && dSip.isCompletePeriod && rSip.isCompletePeriod
 
         return DirectRegularComparison(
             directScheme = directScheme,
             regularScheme = regularScheme,
             isViewingDirect = isViewingDirect,
-            oneYearGapPct = if (dRet.oneYear != null && rRet.oneYear != null) dRet.oneYear - rRet.oneYear else null,
-            threeYearCagrGapPct = if (dRet.threeYearsCagr != null && rRet.threeYearsCagr != null) dRet.threeYearsCagr - rRet.threeYearsCagr else null,
-            fiveYearCagrGapPct = if (hasFullFiveYearWindow && dRet.fiveYearsCagr != null && rRet.fiveYearsCagr != null) {
-                dRet.fiveYearsCagr - rRet.fiveYearsCagr
+            oneYearGapPct = if (d1 != null && r1 != null) d1.returnPercent - r1.returnPercent else null,
+            oneYearPeriod = d1.takeIf { r1 != null },
+            threeYearCagrGapPct = if (d3 != null && r3 != null) d3.returnPercent - r3.returnPercent else null,
+            threeYearPeriod = d3.takeIf { r3 != null },
+            fiveYearCagrGapPct = if (p && d5 != null && r5 != null && d5.cagrPercent != null && r5.cagrPercent != null) {
+                d5.cagrPercent - r5.cagrPercent
             } else null,
-            fiveYearLumpsumExtraInr = if (dLs != null && rLs != null) dLs.currentValue - rLs.currentValue else null,
-            fiveYearSipExtraInr = if (dSip != null && rSip != null) dSip.currentValue - rSip.currentValue else null,
-            fiveYearLumpsumDirectValue = dLs?.currentValue,
-            fiveYearLumpsumRegularValue = rLs?.currentValue,
-            fiveYearSipDirectValue = dSip?.currentValue,
-            fiveYearSipRegularValue = rSip?.currentValue
+            fiveYearPeriod = d5.takeIf { p },
+            fiveYearLumpsumExtraInr = if (l && dLs != null && rLs != null) dLs.currentValue - rLs.currentValue else null,
+            fiveYearSipExtraInr = if (s && dSip != null && rSip != null) dSip.currentValue - rSip.currentValue else null,
+            fiveYearLumpsumDirectValue = if (l) dLs?.currentValue else null,
+            fiveYearLumpsumRegularValue = if (l) rLs?.currentValue else null,
+            fiveYearSipDirectValue = if (s) dSip?.currentValue else null,
+            fiveYearSipRegularValue = if (s) rSip?.currentValue else null
         )
     }
 
     /**
      * Exact XIRR solver using Newton-Raphson with a bracketed bisection fallback.
-     * Returns annualized percentage (e.g., 14.5 for 14.5%).
+     * Returns annualized percentage (e.g., 14.5 for 14.5%). Cash flows discount over
+     * ACTUAL elapsed days ÷ [RETURN_DAYS_PER_YEAR] = 365 (Excel/standard XIRR
+     * convention); a leap-year span is 366/365 years.
      */
     fun calculateXirr(cashFlows: List<CashFlow>): Double? {
         if (cashFlows.size < 2) return null
@@ -1172,7 +1191,8 @@ object FinanceMath {
         if (!hasPositive || !hasNegative) return null
 
         val t0 = sorted.first().date
-        val years = sorted.map { ChronoUnit.DAYS.between(t0, it.date) / 365.25 }
+        // Excel/standard XIRR convention: actual elapsed days ÷ 365.
+        val years = sorted.map { ChronoUnit.DAYS.between(t0, it.date) / RETURN_DAYS_PER_YEAR }
         val amounts = sorted.map { it.amount }
         if (years.last() <= 0.0) return null
 
@@ -1371,6 +1391,10 @@ object FinanceMath {
                 installmentsCount = installments,
                 effectiveStartDate = series.first().date,
                 effectiveEndDate = lastPoint.date,
+                requestedStartDate = startDate,
+                requestedEndDate = endDate,
+                days = ChronoUnit.DAYS.between(series.first().date, lastPoint.date),
+                isCompletePeriod = !effectiveStart.isAfter(startDate) && !lastPoint.date.isBefore(endDate),
                 series = series
             )
         )
@@ -1414,6 +1438,10 @@ object FinanceMath {
             installmentsCount = 1,
             effectiveStartDate = startPoint.date,
             effectiveEndDate = endPoint.date,
+            requestedStartDate = startDate,
+            requestedEndDate = endDate,
+            days = days,
+            isCompletePeriod = !startPoint.date.isAfter(startDate) && !endPoint.date.isBefore(endDate),
             series = series
         )
     }
@@ -1501,26 +1529,26 @@ object FinanceMath {
 
         val result = ArrayList<RollingReturnPoint>()
         var startIdx = 0
-        val minRequiredDays = (window.months * 25L).coerceAtLeast(15L)
 
         for (endIdx in points.indices) {
             val end = points[endIdx]
-            val targetStart = end.date.minusMonths(window.months)
+            val requestedStart = PeriodSelection.requestedStartDate(end.date, window.months)
 
-            // Advance startIdx to the last point <= targetStart
-            while (startIdx + 1 < endIdx && !points[startIdx + 1].date.isAfter(targetStart)) {
+            // Advance startIdx to the last point on/before the requested start
+            while (startIdx + 1 < endIdx &&
+                PeriodSelection.isOnOrBeforeRequestedStart(points[startIdx + 1].date, requestedStart)
+            ) {
                 startIdx++
             }
             val start = points[startIdx]
-            if (start.date.isAfter(targetStart)) continue
+
+            // One guard owns the window rules: baseline on/before the requested
+            // start, ~25 days of coverage per window month (floored at 15), and
+            // no more than PeriodSelection.MAX_ROLLING_BASELINE_STALENESS_DAYS
+            // of staleness beyond the requested start.
+            if (!PeriodSelection.isEligibleRollingBaseline(start, end, requestedStart, window.months)) continue
 
             val days = ChronoUnit.DAYS.between(start.date, end.date)
-            if (days < minRequiredDays) continue
-
-            // Guard against huge stale gaps (e.g. missing > 45 days beyond window target)
-            val gapFromTarget = ChronoUnit.DAYS.between(start.date, targetStart)
-            if (gapFromTarget > 65L) continue
-
             val pct = if (window.annualized) {
                 calculateCagr(start.nav, end.nav, days)
             } else {

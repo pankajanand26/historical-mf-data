@@ -17,6 +17,7 @@ import com.pankajanand.historicalmf.domain.cleanRollingReturnPoints
 import com.pankajanand.historicalmf.domain.cleanSimulationPoints
 import com.pankajanand.historicalmf.domain.dedupeLastWinsSortedBy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -66,6 +67,11 @@ class FinanceMathTest {
         assertEquals(LocalDate.of(2024, 2, 1), detail!!.startDate)
         assertEquals(354L, detail.days)
         assertEquals(18.1818, detail.absoluteReturnPercent, 1e-3)
+        // The after-target fallback keeps the period resolvable but incomplete:
+        // the requested window (2024-01-20..2025-01-20) is not fully covered.
+        assertEquals(LocalDate.of(2024, 1, 20), detail.requestedStartDate)
+        assertEquals(LocalDate.of(2025, 1, 20), detail.requestedEndDate)
+        assertFalse(detail.isCompletePeriod)
     }
 
     @Test
@@ -88,6 +94,11 @@ class FinanceMathTest {
         assertEquals(latest.date, chart.endDate)
         assertEquals(379L, chart.days)
         assertEquals(summary.oneYear!!, chart.absoluteReturnPercent, 1e-9)
+        // The 379-day window's requested start is 2025-01-15 and the 2025-01-01
+        // baseline sits on/before it, so the period is complete.
+        assertEquals(LocalDate.of(2025, 1, 15), chart.requestedStartDate)
+        assertEquals(latest.date, chart.requestedEndDate)
+        assertTrue(chart.isCompletePeriod)
 
         val oldChartAbs = FinanceMath.calculateAbsoluteReturn(rangePoints.first().nav, rangePoints.last().nav)!!
         assertTrue(kotlin.math.abs(oldChartAbs - chart.absoluteReturnPercent) > 1.0)
@@ -107,6 +118,10 @@ class FinanceMathTest {
         assertEquals(362L, detail.days)
         assertEquals(10.0, detail.absoluteReturnPercent, 1e-9)
         assertNull(detail.cagrPercent)
+        // The baseline starts after the requested start, so the window is incomplete.
+        assertEquals(LocalDate.of(2024, 1, 1), detail.requestedStartDate)
+        assertEquals(LocalDate.of(2025, 1, 1), detail.requestedEndDate)
+        assertFalse(detail.isCompletePeriod)
     }
 
     @Test
@@ -1335,6 +1350,14 @@ class FinanceMathTest {
             comparison.fiveYearCagrGapPct!!,
             1e-9
         )
+        // The paired period metadata behind the gap values is reported too.
+        assertNotNull(comparison.oneYearPeriod)
+        assertNotNull(comparison.threeYearPeriod)
+        val oneYearPeriod = comparison.oneYearPeriod!!
+        assertEquals(LocalDate.of(2024, 1, 1), oneYearPeriod.requestedStartDate)
+        assertEquals(commonEnd, oneYearPeriod.requestedEndDate)
+        assertTrue(oneYearPeriod.isCompletePeriod)
+        assertNotNull(comparison.fiveYearPeriod)
 
         val start5Y = commonEnd.minusYears(5)
         val directLumpsum = FinanceMath.simulateLumpsum(
@@ -1386,6 +1409,7 @@ class FinanceMathTest {
         assertNull(comparison.fiveYearLumpsumRegularValue)
         assertNull(comparison.fiveYearSipDirectValue)
         assertNull(comparison.fiveYearSipRegularValue)
+        assertNull(comparison.fiveYearPeriod)
 
         val commonStart = LocalDate.of(2022, 1, 1)
         val alignedDirect = direct.filter { !it.date.isBefore(commonStart) }
@@ -1423,6 +1447,9 @@ class FinanceMathTest {
         assertNull(comparison.fiveYearLumpsumRegularValue)
         assertNull(comparison.fiveYearSipDirectValue)
         assertNull(comparison.fiveYearSipRegularValue)
+        // The aligned history starts 2021-02-01, so the 5Y period falls back to an
+        // after-target baseline and stays incomplete: no 5Y metadata is reported.
+        assertNull(comparison.fiveYearPeriod)
     }
 
     @Test
@@ -1454,6 +1481,7 @@ class FinanceMathTest {
         assertNull(comparison.fiveYearLumpsumRegularValue)
         assertNull(comparison.fiveYearSipDirectValue)
         assertNull(comparison.fiveYearSipRegularValue)
+        assertNull(comparison.fiveYearPeriod)
         // The 3Y window is unaffected by the gap and stays aligned/comparable.
         assertNotNull(comparison.threeYearCagrGapPct)
     }
@@ -1476,14 +1504,94 @@ class FinanceMathTest {
         assertNotNull(comparison.fiveYearCagrGapPct)
         assertNotNull(comparison.fiveYearLumpsumExtraInr)
         assertNotNull(comparison.fiveYearSipExtraInr)
+        val completePeriod = comparison.fiveYearPeriod!!
+        assertEquals(LocalDate.of(2021, 1, 1), completePeriod.startDate)
+        assertEquals(LocalDate.of(2021, 1, 1), completePeriod.requestedStartDate)
+        assertTrue(completePeriod.isCompletePeriod)
+    }
+
+    @Test
+    fun directRegularComparisonTwoPointHistoryShowsPeriodAndLumpsumButNotSip() {
+        // Identical two-point histories exactly at start5Y and commonEnd: the 5Y
+        // period and lumpsum backtest resolve, but a SIP cannot schedule monthly
+        // installments on two NAVs, so only the SIP fields stay null.
+        val start5Y = LocalDate.of(2021, 1, 1)
+        val commonEnd = LocalDate.of(2026, 1, 1)
+        fun twoPoint(growth: Double) = listOf(
+            NavPoint(start5Y, 100.0),
+            NavPoint(commonEnd, 100.0 * growth)
+        )
+        val direct = twoPoint(2.0)
+        val regular = twoPoint(1.8)
+
+        val comparison = FinanceMath.calculateDirectRegularComparison(
+            directScheme = comparisonScheme(2, "Direct"),
+            directHistory = direct,
+            regularScheme = comparisonScheme(1, "Regular"),
+            regularHistory = regular,
+            isViewingDirect = true
+        )
+
+        assertNotNull(comparison.fiveYearCagrGapPct)
+        val period = comparison.fiveYearPeriod!!
+        assertEquals(start5Y, period.startDate)
+        assertEquals(commonEnd, period.endDate)
+        assertEquals(start5Y, period.requestedStartDate)
+        assertEquals(commonEnd, period.requestedEndDate)
+        assertTrue(period.isCompletePeriod)
+        assertNotNull(comparison.fiveYearLumpsumExtraInr)
+        assertNotNull(comparison.fiveYearLumpsumDirectValue)
+        assertNotNull(comparison.fiveYearLumpsumRegularValue)
+        assertNull(comparison.fiveYearSipExtraInr)
+        assertNull(comparison.fiveYearSipDirectValue)
+        assertNull(comparison.fiveYearSipRegularValue)
+    }
+
+    @Test
+    fun directRegularComparisonHidesIncompleteBacktestWhenPreStartBaselineIsStale() {
+        // Common NAVs: 2019-01-01..2019-02-01, then both plans skip to 2020-02-01
+        // (monthly to 2025-01-01). start5Y (2020-01-01) is covered only by a fresh
+        // NAV 31 days after it while the pre-start NAV is ~11 months stale: the 5Y
+        // period baselines fall back after-target and are incomplete, so every 5Y
+        // field stays hidden even though a sparse gap no longer suppresses the
+        // simulations outright.
+        fun withStaleBefore(annualReturnPercent: Double) =
+            monthlyNavHistory(LocalDate.of(2019, 1, 1), 72, annualReturnPercent)
+                .filter {
+                    it.date.isBefore(LocalDate.of(2019, 3, 1)) || !it.date.isBefore(LocalDate.of(2020, 2, 1))
+                }
+        val direct = withStaleBefore(12.0)
+        val regular = withStaleBefore(8.0)
+
+        val comparison = FinanceMath.calculateDirectRegularComparison(
+            directScheme = comparisonScheme(2, "Direct"),
+            directHistory = direct,
+            regularScheme = comparisonScheme(1, "Regular"),
+            regularHistory = regular,
+            isViewingDirect = true
+        )
+
+        assertNull(comparison.fiveYearCagrGapPct)
+        assertNull(comparison.fiveYearPeriod)
+        assertNull(comparison.fiveYearLumpsumExtraInr)
+        assertNull(comparison.fiveYearSipExtraInr)
+        assertNull(comparison.fiveYearLumpsumDirectValue)
+        assertNull(comparison.fiveYearLumpsumRegularValue)
+        assertNull(comparison.fiveYearSipDirectValue)
+        assertNull(comparison.fiveYearSipRegularValue)
+        // Shorter windows are unaffected by the straddling gap.
+        assertNotNull(comparison.oneYearGapPct)
+        assertNotNull(comparison.threeYearCagrGapPct)
     }
 
     @Test
     fun directRegularComparisonAlignsSimulationStartsWithOffsetNavDates() {
         // Direct has a NAV exactly on start5Y (2020-01-01); Regular's nearest
-        // NAV is offset to 2020-01-15. Pre-fix, the two simulations would
-        // start on different dates. Post-fix both run on the shared dates, so
-        // both start at the first common NAV on/after start5Y (2020-02-01).
+        // NAV is offset to 2020-01-15. Both simulations therefore start at the
+        // first common NAV on/after start5Y (2020-02-01). They still run, but
+        // each reports an incomplete window versus the requested 2020-01-01
+        // start, so the 5Y backtest values stay hidden while the (complete)
+        // 5Y period return metadata is still reported.
         val start = LocalDate.of(2019, 1, 1)
         val direct = monthlyNavHistory(start, 72, 12.0)
         val offsetDate = LocalDate.of(2020, 1, 15)
@@ -1519,16 +1627,34 @@ class FinanceMathTest {
 
         assertEquals(LocalDate.of(2020, 2, 1), directLumpsum.effectiveStartDate)
         assertEquals(directLumpsum.effectiveStartDate, regularLumpsum.effectiveStartDate)
-        assertEquals(
-            directLumpsum.currentValue - regularLumpsum.currentValue,
-            comparison.fiveYearLumpsumExtraInr!!,
-            1e-6
-        )
-        assertEquals(
-            directSip.currentValue - regularSip.currentValue,
-            comparison.fiveYearSipExtraInr!!,
-            1e-6
-        )
+        assertEquals(LocalDate.of(2020, 2, 1), directSip.effectiveStartDate)
+        assertEquals(directSip.effectiveStartDate, regularSip.effectiveStartDate)
+        // Both simulations ran, but each covers less than the requested window.
+        assertEquals(LocalDate.of(2020, 1, 1), directLumpsum.requestedStartDate)
+        assertEquals(commonEnd, directLumpsum.requestedEndDate)
+        assertFalse(directLumpsum.isCompletePeriod)
+        assertFalse(regularLumpsum.isCompletePeriod)
+        assertFalse(directSip.isCompletePeriod)
+        assertFalse(regularSip.isCompletePeriod)
+
+        // The 5Y period return uses the 2019-12-01 baseline (on/before the
+        // requested start), so the paired CAGR gap and period metadata show...
+        val fiveYearPeriod = comparison.fiveYearPeriod!!
+        assertEquals(LocalDate.of(2019, 12, 1), fiveYearPeriod.startDate)
+        assertEquals(LocalDate.of(2020, 1, 1), fiveYearPeriod.requestedStartDate)
+        assertEquals(commonEnd, fiveYearPeriod.requestedEndDate)
+        assertTrue(fiveYearPeriod.isCompletePeriod)
+        val d5 = FinanceMath.calculatePeriodReturnDetails(alignedDirect, 60)!!
+        val r5 = FinanceMath.calculatePeriodReturnDetails(alignedRegular, 60)!!
+        assertEquals(d5.cagrPercent!! - r5.cagrPercent!!, comparison.fiveYearCagrGapPct!!, 1e-9)
+
+        // ...but the incomplete simulations keep every 5Y backtest value null.
+        assertNull(comparison.fiveYearLumpsumExtraInr)
+        assertNull(comparison.fiveYearSipExtraInr)
+        assertNull(comparison.fiveYearLumpsumDirectValue)
+        assertNull(comparison.fiveYearLumpsumRegularValue)
+        assertNull(comparison.fiveYearSipDirectValue)
+        assertNull(comparison.fiveYearSipRegularValue)
     }
 
     @Test
@@ -1557,6 +1683,9 @@ class FinanceMathTest {
         assertNull(comparison.fiveYearLumpsumRegularValue)
         assertNull(comparison.fiveYearSipDirectValue)
         assertNull(comparison.fiveYearSipRegularValue)
+        assertNull(comparison.oneYearPeriod)
+        assertNull(comparison.threeYearPeriod)
+        assertNull(comparison.fiveYearPeriod)
     }
 
     @Test
@@ -1580,6 +1709,11 @@ class FinanceMathTest {
         assertEquals(0, cap.downMonths)
         // Only the two genuine one-month +10% returns compound: 1.1^12 - 1 = 213.8428%.
         assertEquals(213.8428376721, cap.fundUpsideCagrPct!!, 1e-4)
+        // MAX request: the skipped March leaves 2 of the 4 calendar month
+        // transitions unpaired, so the window is incomplete.
+        assertNull(cap.requestedMonths)
+        assertEquals(121L, cap.days)
+        assertFalse(cap.isCompletePeriod)
     }
 
     @Test

@@ -50,6 +50,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +70,7 @@ import com.pankajanand.historicalmf.domain.TimeRange
 import com.pankajanand.historicalmf.ui.components.CleanCard
 import com.pankajanand.historicalmf.ui.components.MultiRollingCompareChart
 import com.pankajanand.historicalmf.ui.components.NormalizedCompareChart
+import com.pankajanand.historicalmf.ui.components.PeriodCaption
 import com.pankajanand.historicalmf.ui.components.RangeSelectorRow
 import com.pankajanand.historicalmf.ui.components.SchemeDenseRow
 import com.pankajanand.historicalmf.ui.components.SchemePickerDialog
@@ -81,6 +84,8 @@ private data class CompareFundAnalytics(
     val scheme: Scheme,
     val history: List<NavPoint>,
     val returns: ReturnsSummary,
+    /** One range selection per fund: the same window feeds risk metrics and charts. */
+    val rangePoints: List<NavPoint>,
     val rangeRisk: RiskMetrics
 )
 
@@ -173,12 +178,15 @@ fun WatchlistCompareScreen(
         compareList.map { s ->
             // rawHistories values come from repository.getNavHistory, already cleaned.
             val hist = rawHistories[s.schemeCode].orEmpty()
-            val rangeHist = FinanceMath.filterByRange(hist, compareRange)
+            // One selection per fund: the risk window and the normalized comparison chart
+            // input come from the same range slice.
+            val selection = FinanceMath.selectRange(hist, compareRange)
             CompareFundAnalytics(
                 scheme = s,
                 history = hist,
                 returns = FinanceMath.calculateReturnsSummary(hist),
-                rangeRisk = FinanceMath.calculateRiskMetrics(rangeHist, riskFreeRate)
+                rangePoints = selection.rangePoints,
+                rangeRisk = FinanceMath.calculateRiskMetrics(selection.rangePoints, riskFreeRate)
             )
         }
     }
@@ -199,7 +207,7 @@ fun WatchlistCompareScreen(
 
         compareAnalytics.forEachIndexed { idx, item ->
             val label = compareLabels[item.scheme.schemeCode] ?: item.scheme.schemeName
-            val cleaned = FinanceMath.filterByRange(item.history, compareRange)
+            val cleaned = item.rangePoints
             if (cleaned.size >= 2) {
                 ranged.add(Triple(idx, label, cleaned))
             } else {
@@ -550,10 +558,14 @@ fun WatchlistCompareScreen(
                             }
                             normalizedData.overlapDates?.let { (start, end) ->
                                 Text(
-                                    "Aligned overlapping window: $start → $end (all funds start at 100)",
+                                    "Aligned overlapping window: ${formatPeriodDate(start)} → ${formatPeriodDate(end)} (all funds start at 100)" +
+                                        overlapWindowSuffix(start, end, compareRange.label, compareRange.months),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                            if (alignCommonPeriod && normalizedData.overlapDates == null && normalizedData.series.isNotEmpty()) {
+                                PeriodCaption("No common overlap — showing individual windows")
                             }
                             NormalizedCompareChart(
                                 seriesList = normalizedData.series,
@@ -657,66 +669,113 @@ fun WatchlistCompareScreen(
                     )
 
                     // 4. Side-by-Side Metrics Matrix (range- & Rf-aware risk ratios!)
+                    // Trailing-return rows carry per-fund window notes from each fund's own
+                    // summary metadata; complete windows stay caption-free.
+                    fun trailingExtras(range: TimeRange, rowLabel: String, values: List<Double?>): Pair<List<String?>, List<String?>> {
+                        val metas = compareAnalytics.map { periodMetaOf(it.returns.periodReturns[range], range.label, range.months) }
+                        val captions = values.mapIndexed { i, v ->
+                            if (v == null) null else periodTileCaption(metas[i], range.label, range.months)
+                        }
+                        val descriptions = values.mapIndexed { i, v ->
+                            val caption = captions[i]
+                            if (caption == null || v == null) {
+                                null
+                            } else {
+                                periodAccessibilityText(rowLabel, FinanceMath.formatPercent(v), metas[i], range.label, range.months)
+                            }
+                        }
+                        return captions to descriptions
+                    }
+                    val oneMonthValues = compareAnalytics.map { it.returns.oneMonth }
+                    val threeMonthValues = compareAnalytics.map { it.returns.threeMonths }
+                    val sixMonthValues = compareAnalytics.map { it.returns.sixMonths }
+                    val oneYearValues = compareAnalytics.map { it.returns.oneYear }
+                    val threeYearValues = compareAnalytics.map { it.returns.threeYearsCagr }
+                    val fiveYearValues = compareAnalytics.map { it.returns.fiveYearsCagr }
+                    val (oneMonthCaps, oneMonthDescs) = trailingExtras(TimeRange.ONE_MONTH, "1M Return", oneMonthValues)
+                    val (threeMonthCaps, threeMonthDescs) = trailingExtras(TimeRange.THREE_MONTHS, "3M Return", threeMonthValues)
+                    val (sixMonthCaps, sixMonthDescs) = trailingExtras(TimeRange.SIX_MONTHS, "6M Return", sixMonthValues)
+                    val (oneYearCaps, oneYearDescs) = trailingExtras(TimeRange.ONE_YEAR, "1Y Return", oneYearValues)
+                    val (threeYearCaps, threeYearDescs) = trailingExtras(TimeRange.THREE_YEARS, "3Y CAGR", threeYearValues)
+                    val (fiveYearCaps, fiveYearDescs) = trailingExtras(TimeRange.FIVE_YEARS, "5Y CAGR", fiveYearValues)
+                    val anyTrailingCaption = listOf(oneMonthCaps, threeMonthCaps, sixMonthCaps, oneYearCaps, threeYearCaps, fiveYearCaps)
+                        .any { caps -> caps.any { !it.isNullOrBlank() } }
+                    val anyRangeClamped = compareAnalytics.any { a ->
+                        overlapWindowSuffix(
+                            a.rangePoints.firstOrNull()?.date,
+                            a.rangePoints.lastOrNull()?.date,
+                            compareRange.label,
+                            compareRange.months
+                        ).isNotEmpty()
+                    }
                     CleanCard {
                         Column(
-                            modifier = Modifier
-                                .padding(16.dp)
-                                .horizontalScroll(rememberScrollState())
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Side-by-Side Metrics (${compareRange.label} Risk · Rf ${String.format("%.1f%%", riskFreeRate)})", style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.height(10.dp))
-                            val labelW = 118.dp
-                            val colW = 135.dp
+                            Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                Text("Side-by-Side Metrics (${compareRange.label} Risk · Rf ${String.format("%.1f%%", riskFreeRate)})", style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(10.dp))
+                                val labelW = 118.dp
+                                val colW = 135.dp
 
-                            Row(Modifier.padding(vertical = 4.dp)) {
-                                Text("Metric", Modifier.width(labelW), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                                compareAnalytics.forEach { a ->
-                                    TextButton(
-                                        onClick = { onOpenScheme(a.scheme.schemeCode) },
-                                        modifier = Modifier.width(colW),
-                                        contentPadding = PaddingValues(horizontal = 4.dp)
-                                    ) {
-                                        Text(
-                                            a.scheme.schemeName,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                Row(Modifier.padding(vertical = 4.dp)) {
+                                    Text("Metric", Modifier.width(labelW), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                    compareAnalytics.forEach { a ->
+                                        TextButton(
+                                            onClick = { onOpenScheme(a.scheme.schemeCode) },
+                                            modifier = Modifier.width(colW),
+                                            contentPadding = PaddingValues(horizontal = 4.dp)
+                                        ) {
+                                            Text(
+                                                a.scheme.schemeName,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                 }
+                                HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                                CompareRow("Latest NAV", compareAnalytics.map { it.scheme.latestNav?.let { n -> FinanceMath.formatNav(n) } ?: "—" }, labelW, colW)
+                                ComparePctRow("1D Change", compareAnalytics.map { it.scheme.dayChangePercent }, labelW, colW)
+                                ComparePctRow("1M Return", oneMonthValues, labelW, colW, captions = oneMonthCaps, contentDescriptions = oneMonthDescs)
+                                ComparePctRow("3M Return", threeMonthValues, labelW, colW, captions = threeMonthCaps, contentDescriptions = threeMonthDescs)
+                                ComparePctRow("6M Return", sixMonthValues, labelW, colW, captions = sixMonthCaps, contentDescriptions = sixMonthDescs)
+                                ComparePctRow("1Y Return", oneYearValues, labelW, colW, captions = oneYearCaps, contentDescriptions = oneYearDescs)
+                                ComparePctRow("3Y CAGR", threeYearValues, labelW, colW, captions = threeYearCaps, contentDescriptions = threeYearDescs)
+                                ComparePctRow("5Y CAGR", fiveYearValues, labelW, colW, captions = fiveYearCaps, contentDescriptions = fiveYearDescs)
+                                ComparePctRow("MAX Return", compareAnalytics.map { it.returns.maxReturn }, labelW, colW)
+                                CompareRow("Sharpe (${compareRange.label})", compareAnalytics.map { it.rangeRisk.sharpeRatio?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                                CompareRow("Sortino (${compareRange.label})", compareAnalytics.map { it.rangeRisk.sortinoRatio?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                                CompareRow("Calmar (${compareRange.label})", compareAnalytics.map { it.rangeRisk.calmarRatio?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                                CompareRow("Volatility", compareAnalytics.map { it.rangeRisk.annualizedVolatility?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
+                                CompareRow("Downside Dev", compareAnalytics.map { it.rangeRisk.downsideDeviation?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
+                                CompareRow("Max Drawdown", compareAnalytics.map { it.rangeRisk.maxDrawdown?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
+                                CompareRow("Ulcer Index", compareAnalytics.map { it.rangeRisk.ulcerIndex?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
+                                CompareRow("SEBI Group", compareAnalytics.map { it.scheme.sebiGroup.label }, labelW, colW)
+                                CompareRow("SEBI Category", compareAnalytics.map { it.scheme.shortCategory }, labelW, colW)
+                                CompareRow("Plan / Option", compareAnalytics.map { "${it.scheme.plan} · ${it.scheme.optionType}" }, labelW, colW)
+                                CompareRow("Data Points", compareAnalytics.map { "${it.history.size}" }, labelW, colW)
+                                CompareRow(
+                                    "Date Span",
+                                    compareAnalytics.map {
+                                        if (it.history.isNotEmpty()) "${it.history.first().date.year}–${it.history.last().date.year}" else "—"
+                                    },
+                                    labelW,
+                                    colW
+                                )
+                                CompareRow("AMC", compareAnalytics.map { it.scheme.shortAmc }, labelW, colW)
+                                CompareRow("Code", compareAnalytics.map { "#${it.scheme.schemeCode}" }, labelW, colW)
                             }
-                            HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
-                            CompareRow("Latest NAV", compareAnalytics.map { it.scheme.latestNav?.let { n -> FinanceMath.formatNav(n) } ?: "—" }, labelW, colW)
-                            ComparePctRow("1D Change", compareAnalytics.map { it.scheme.dayChangePercent }, labelW, colW)
-                            ComparePctRow("1M Return", compareAnalytics.map { it.returns.oneMonth }, labelW, colW)
-                            ComparePctRow("3M Return", compareAnalytics.map { it.returns.threeMonths }, labelW, colW)
-                            ComparePctRow("6M Return", compareAnalytics.map { it.returns.sixMonths }, labelW, colW)
-                            ComparePctRow("1Y Return", compareAnalytics.map { it.returns.oneYear }, labelW, colW)
-                            ComparePctRow("3Y CAGR", compareAnalytics.map { it.returns.threeYearsCagr }, labelW, colW)
-                            ComparePctRow("5Y CAGR", compareAnalytics.map { it.returns.fiveYearsCagr }, labelW, colW)
-                            ComparePctRow("MAX Return", compareAnalytics.map { it.returns.maxReturn }, labelW, colW)
-                            CompareRow("Sharpe (${compareRange.label})", compareAnalytics.map { it.rangeRisk.sharpeRatio?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
-                            CompareRow("Sortino (${compareRange.label})", compareAnalytics.map { it.rangeRisk.sortinoRatio?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
-                            CompareRow("Calmar (${compareRange.label})", compareAnalytics.map { it.rangeRisk.calmarRatio?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
-                            CompareRow("Volatility", compareAnalytics.map { it.rangeRisk.annualizedVolatility?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
-                            CompareRow("Downside Dev", compareAnalytics.map { it.rangeRisk.downsideDeviation?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
-                            CompareRow("Max Drawdown", compareAnalytics.map { it.rangeRisk.maxDrawdown?.let { v -> String.format("%.2f%%", v) } ?: "—" }, labelW, colW)
-                            CompareRow("Ulcer Index", compareAnalytics.map { it.rangeRisk.ulcerIndex?.let { v -> String.format("%.2f", v) } ?: "—" }, labelW, colW)
-                            CompareRow("SEBI Group", compareAnalytics.map { it.scheme.sebiGroup.label }, labelW, colW)
-                            CompareRow("SEBI Category", compareAnalytics.map { it.scheme.shortCategory }, labelW, colW)
-                            CompareRow("Plan / Option", compareAnalytics.map { "${it.scheme.plan} · ${it.scheme.optionType}" }, labelW, colW)
-                            CompareRow("Data Points", compareAnalytics.map { "${it.history.size}" }, labelW, colW)
-                            CompareRow(
-                                "Date Span",
-                                compareAnalytics.map {
-                                    if (it.history.isNotEmpty()) "${it.history.first().date.year}–${it.history.last().date.year}" else "—"
-                                },
-                                labelW,
-                                colW
-                            )
-                            CompareRow("AMC", compareAnalytics.map { it.scheme.shortAmc }, labelW, colW)
-                            CompareRow("Code", compareAnalytics.map { "#${it.scheme.schemeCode}" }, labelW, colW)
+                            if (anyTrailingCaption) {
+                                PeriodCaption("Trailing returns use each fund's latest NAV date; notes flag partial or off-target windows.")
+                            }
+                            if (anyRangeClamped) {
+                                PeriodCaption("Risk ratios use each fund's available NAVs in ${compareRange.label}.")
+                            }
+                            PeriodCaption(CAGR_BASIS_NOTE)
                         }
                     }
                 }
@@ -802,6 +861,24 @@ private fun FreefincalCaptureCompareCard(
         }
     }
 
+    // Shared capture-window disclosure across the funds that produced a capture:
+    // counts vs the requested window, minority-partial and variance notes, plus the
+    // common date range when every fund's window is identical.
+    val captureMetas = results.map { it.capture?.let { c -> captureMetaOf(c) } }
+    val mergedCaptureMeta = mergeCaptureMeta(captureMetas)
+    val captureFundCount = captureMetas.count { it != null }
+    val partialFundCount = captureMetas.count { it?.isCompletePeriod == false }
+    val captureActualMonthsVary = captureMetas.mapNotNull { it?.actualMonths }.distinct().size > 1
+    val sharedCaptureWindow = results.mapNotNull { it.capture }.map { it.startDate to it.endDate }.distinct().size == 1
+    val sharedCaptureRangeText = if (sharedCaptureWindow) {
+        results.firstNotNullOfOrNull { it.capture }?.let { formatCompactMonthYearRange(it.startDate, it.endDate) }
+    } else {
+        null
+    }
+    val captureWindowUi = captureSharedWindowUiText(
+        mergedCaptureMeta, partialFundCount, captureFundCount, captureActualMonthsVary, sharedCaptureRangeText
+    )
+
     CleanCard {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -876,6 +953,12 @@ private fun FreefincalCaptureCompareCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
+                if (captureFundCount > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        captureWindowUi.badge?.let { TagBadge(it) }
+                        PeriodCaption(captureWindowUi.caption, Modifier.weight(1f))
+                    }
+                }
                 val labelW = 128.dp
                 val colW = 132.dp
                 Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
@@ -893,6 +976,37 @@ private fun FreefincalCaptureCompareCard(
                         }
                     }
                     HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    // Varying capture windows get an explicit per-fund "Window" row so
+                    // every other row is read against the fund's own measured window;
+                    // each cell leads with that capture's actual date range.
+                    if (!sharedCaptureWindow) {
+                        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Window", Modifier.width(labelW), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            results.forEach { r ->
+                                val capture = r.capture
+                                val cell = captureWindowCellUiText(
+                                    capture?.let { captureMetaOf(it) },
+                                    capture?.startDate,
+                                    capture?.endDate
+                                )
+                                val cellText = cell.caption ?: "—"
+                                val cellDescription = cell.accessibilityText
+                                Text(
+                                    cellText,
+                                    (if (cellDescription != null) {
+                                        Modifier.clearAndSetSemantics { contentDescription = cellDescription }
+                                    } else {
+                                        Modifier
+                                    }).width(colW).padding(horizontal = 4.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                     CompareRow("Upside Cap %", results.map { it.capture?.upsideCaptureRatioPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
                     CompareRow("Downside Cap %", results.map { it.capture?.downsideCaptureRatioPct?.let { v -> String.format("%.1f%%", v) } ?: "—" }, labelW, colW)
                     CompareRow(
@@ -948,21 +1062,52 @@ private fun CompareRow(label: String, values: List<String>, labelW: androidx.com
 }
 
 @Composable
-private fun ComparePctRow(label: String, values: List<Double?>, labelW: androidx.compose.ui.unit.Dp, colW: androidx.compose.ui.unit.Dp) {
+private fun ComparePctRow(
+    label: String,
+    values: List<Double?>,
+    labelW: androidx.compose.ui.unit.Dp,
+    colW: androidx.compose.ui.unit.Dp,
+    captions: List<String?> = emptyList(),
+    contentDescriptions: List<String?> = emptyList()
+) {
     Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.width(labelW), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        values.forEach { v ->
-            Text(
-                v?.let { FinanceMath.formatPercent(it) } ?: "—",
-                Modifier.width(colW).padding(horizontal = 4.dp),
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-                color = when {
-                    v == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                    v >= 0 -> gainColor()
-                    else -> lossColor()
+        values.forEachIndexed { idx, v ->
+            val caption = captions.getOrNull(idx)
+            val description = contentDescriptions.getOrNull(idx)
+            if (caption.isNullOrBlank()) {
+                Text(
+                    v?.let { FinanceMath.formatPercent(it) } ?: "—",
+                    Modifier.width(colW).padding(horizontal = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = when {
+                        v == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                        v >= 0 -> gainColor()
+                        else -> lossColor()
+                    }
+                )
+            } else {
+                Column(
+                    modifier = (if (description != null) {
+                        Modifier.clearAndSetSemantics { contentDescription = description }
+                    } else {
+                        Modifier
+                    }).width(colW).padding(horizontal = 4.dp)
+                ) {
+                    Text(
+                        v?.let { FinanceMath.formatPercent(it) } ?: "—",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            v == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            v >= 0 -> gainColor()
+                            else -> lossColor()
+                        }
+                    )
+                    PeriodCaption(caption, maxLines = 2)
                 }
-            )
+            }
         }
     }
     HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)

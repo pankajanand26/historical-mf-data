@@ -6,13 +6,17 @@ import kotlinx.coroutines.withContext
 
 /**
  * Suspend-facing transaction repository used by the UI. Delegates persistence and validation to
- * [PortfolioLedger] and notifies [onChanged] after successful writes.
+ * [PortfolioLedger] and notifies [onChanged] after successful writes. [optionTypeForScheme]
+ * reaches the ledger's income/bonus option guard and defaults to soft-allowing everything.
+ * [onChanged] stays the last parameter so existing trailing-lambda call sites keep binding
+ * to it unchanged.
  */
 class PortfolioTransactionRepository(
     store: PortfolioTransactionStore,
+    private val optionTypeForScheme: (Int) -> String? = { null },
     private val onChanged: () -> Unit
 ) {
-    private val ledger = PortfolioLedger(store)
+    private val ledger = PortfolioLedger(store, optionTypeForScheme)
 
     suspend fun getAllTransactions(): List<PortfolioTransaction> =
         withContext(Dispatchers.IO) { ledger.getAllTransactions() }

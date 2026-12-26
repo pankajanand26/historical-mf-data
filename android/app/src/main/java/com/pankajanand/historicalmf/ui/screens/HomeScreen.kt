@@ -220,7 +220,7 @@ fun HomeScreen(
                             )
                         }
                         Spacer(Modifier.height(10.dp))
-                        if (portfolio.holdings.isEmpty()) {
+                        if (!hasPortfolioActivity(portfolio)) {
                             Text(
                                 "No holdings added yet",
                                 style = MaterialTheme.typography.titleLarge,
@@ -285,6 +285,36 @@ fun HomeScreen(
                                         )
                                     }
                                 }
+                            }
+                            // Total return block: visible even for fully redeemed
+                            // portfolios (the summary row above already shows ₹0.00).
+                            Spacer(Modifier.height(8.dp))
+                            val totalReturnText = portfolioTotalReturnValue(portfolio)
+                            Text(
+                                PORTFOLIO_TOTAL_RETURN_LABEL,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                totalReturnText ?: "—",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (totalReturnText != null) {
+                                    if (portfolioTotalReturnAmount(portfolio) >= 0) gainColor() else lossColor()
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            portfolioTotalReturnCaption(portfolio)?.let {
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }

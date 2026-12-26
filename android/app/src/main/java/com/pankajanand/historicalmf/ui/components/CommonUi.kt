@@ -171,6 +171,28 @@ fun TagBadge(
 }
 
 /**
+ * Small disclosure caption for period/baseline metadata (partial windows, baseline drift,
+ * basis notes). Renders nothing for null/blank text, so callers pass conditional captions
+ * and complete windows stay caption-free.
+ */
+@Composable
+fun PeriodCaption(
+    text: String?,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 3
+) {
+    if (text.isNullOrBlank()) return
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+    )
+}
+
+/**
  * Compact dense Apple-Stocks / Coin inspired scheme row with hairline divider.
  */
 @Composable

@@ -47,7 +47,10 @@ class MfRepository(private val context: Context) {
     val dbHelper = MfDatabaseHelper(context)
     val syncService = MfSyncService()
 
-    private val transactionRepository = PortfolioTransactionRepository(dbHelper) { notifyChanged() }
+    private val transactionRepository = PortfolioTransactionRepository(
+        dbHelper,
+        optionTypeForScheme = { code -> dbHelper.getSchemeByCode(code)?.optionType }
+    ) { notifyChanged() }
 
     private val _dataVersion = MutableStateFlow(0L)
     val dataVersion: StateFlow<Long> = _dataVersion.asStateFlow()
@@ -624,7 +627,9 @@ class MfRepository(private val context: Context) {
 
     suspend fun computePortfolioSummary(): PortfolioSummary = withContext(Dispatchers.IO) {
         buildPortfolioSummary(
-            transactions = dbHelper.getAllTransactions(),
+            // Canonicalized ledger reads keep the summary on the same (units, nav) basis
+            // as validation, export and display.
+            transactions = transactionRepository.getAllTransactions(),
             schemeForCode = dbHelper::getSchemeByCode
         )
     }

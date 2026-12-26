@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -286,6 +287,9 @@ fun PortfolioScreen(
 @Composable
 private fun PortfolioHeroCard(summary: PortfolioSummary) {
     val pnlPos = summary.unrealizedPnl >= 0
+    // Redeemed or break-even portfolios still have a story to tell; only a truly empty
+    // portfolio falls back to the minimal layout.
+    val hasActivity = hasPortfolioActivity(summary)
     CleanCard {
         Column(modifier = Modifier.fillMaxWidth().padding(18.dp)) {
             Text(
@@ -314,40 +318,107 @@ private fun PortfolioHeroCard(summary: PortfolioSummary) {
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                HeroStat(
-                    "Total P&L",
-                    "${if (summary.totalPnl >= 0) "+" else ""}${FinanceMath.formatInr(summary.totalPnl)}",
-                    valueColor = if (summary.totalPnl >= 0) gainColor() else lossColor(),
-                    modifier = Modifier.weight(1f)
-                )
-                HeroStat(
-                    "Unrealized P&L",
-                    "${if (pnlPos) "+" else ""}${FinanceMath.formatInr(summary.unrealizedPnl)} (${FinanceMath.formatPercent(summary.unrealizedPnlPercent)})",
-                    valueColor = if (pnlPos) gainColor() else lossColor(),
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                HeroStat(
-                    "XIRR",
-                    summary.xirrPercent?.let { FinanceMath.formatPercent(it) } ?: "—",
-                    valueColor = if ((summary.xirrPercent ?: 0.0) >= 0) gainColor() else lossColor(),
-                    modifier = Modifier.weight(1f)
-                )
-                HeroStat(
-                    "1D Change",
-                    "${if (summary.dayChangeValue >= 0) "+" else ""}${FinanceMath.formatInr(summary.dayChangeValue, 2)}",
-                    valueColor = if (summary.dayChangeValue >= 0) gainColor() else lossColor(),
-                    modifier = Modifier.weight(1f)
-                )
-                if (summary.realizedPnl != 0.0) {
+            if (hasActivity) {
+                // Total return leads the hero: it covers fully redeemed portfolios too.
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val totalReturnText = portfolioTotalReturnValue(summary)
                     HeroStat(
-                        "Realized",
-                        FinanceMath.formatInr(summary.realizedPnl),
+                        PORTFOLIO_TOTAL_RETURN_LABEL,
+                        totalReturnText ?: "—",
+                        valueColor = if (totalReturnText != null) {
+                            if (portfolioTotalReturnAmount(summary) >= 0) gainColor() else lossColor()
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.weight(1f),
+                        caption = portfolioTotalReturnCaption(summary)
+                    )
+                    HeroStat(
+                        "XIRR",
+                        summary.xirrPercent?.let { FinanceMath.formatPercent(it) } ?: "—",
+                        valueColor = if (summary.xirrPercent != null) {
+                            if (summary.xirrPercent!! >= 0) gainColor() else lossColor()
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.weight(1f)
                     )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HeroStat(
+                        "Total P&L",
+                        "${if (summary.totalPnl >= 0) "+" else ""}${FinanceMath.formatInr(summary.totalPnl)}",
+                        valueColor = if (summary.totalPnl >= 0) gainColor() else lossColor(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    HeroStat(
+                        "Unrealized P&L",
+                        "${if (pnlPos) "+" else ""}${FinanceMath.formatInr(summary.unrealizedPnl)} (${FinanceMath.formatPercent(summary.unrealizedPnlPercent)})",
+                        valueColor = if (pnlPos) gainColor() else lossColor(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HeroStat(
+                        "1D Change",
+                        "${if (summary.dayChangeValue >= 0) "+" else ""}${FinanceMath.formatInr(summary.dayChangeValue, 2)}",
+                        valueColor = if (summary.dayChangeValue >= 0) gainColor() else lossColor(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (summary.realizedPnl != 0.0) {
+                        HeroStat(
+                            "Realized",
+                            FinanceMath.formatInr(summary.realizedPnl),
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        // Keep the two-column alignment when Realized is hidden.
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            } else {
+                // Empty portfolio keeps the previous minimal layout.
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HeroStat(
+                        "Total P&L",
+                        "${if (summary.totalPnl >= 0) "+" else ""}${FinanceMath.formatInr(summary.totalPnl)}",
+                        valueColor = if (summary.totalPnl >= 0) gainColor() else lossColor(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    HeroStat(
+                        "Unrealized P&L",
+                        "${if (pnlPos) "+" else ""}${FinanceMath.formatInr(summary.unrealizedPnl)} (${FinanceMath.formatPercent(summary.unrealizedPnlPercent)})",
+                        valueColor = if (pnlPos) gainColor() else lossColor(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    HeroStat(
+                        "XIRR",
+                        summary.xirrPercent?.let { FinanceMath.formatPercent(it) } ?: "—",
+                        valueColor = if (summary.xirrPercent != null) {
+                            if (summary.xirrPercent!! >= 0) gainColor() else lossColor()
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    HeroStat(
+                        "1D Change",
+                        "${if (summary.dayChangeValue >= 0) "+" else ""}${FinanceMath.formatInr(summary.dayChangeValue, 2)}",
+                        valueColor = if (summary.dayChangeValue >= 0) gainColor() else lossColor(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (summary.realizedPnl != 0.0) {
+                        HeroStat(
+                            "Realized",
+                            FinanceMath.formatInr(summary.realizedPnl),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
             if (summary.dividendIncome > 0.0 || summary.bonusUnits > 0.0) {
@@ -378,6 +449,14 @@ private fun PortfolioHeroCard(summary: PortfolioSummary) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            if (hasActivity) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    PORTFOLIO_TOTAL_RETURN_FOOTNOTE,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -387,9 +466,10 @@ private fun HeroStat(
     label: String,
     value: String,
     valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    caption: String? = null
 ) {
-    Column(modifier = modifier) {
+    Column(modifier = modifier.semantics(mergeDescendants = true) {}) {
         Text(
             label,
             style = MaterialTheme.typography.labelSmall,
@@ -405,6 +485,16 @@ private fun HeroStat(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
+        if (!caption.isNullOrBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                caption,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

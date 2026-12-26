@@ -49,6 +49,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +76,7 @@ import com.pankajanand.historicalmf.ui.components.DrawdownChart
 import com.pankajanand.historicalmf.ui.components.MonthlyReturnHeatmap
 import com.pankajanand.historicalmf.ui.components.NavHistoryChart
 import com.pankajanand.historicalmf.ui.components.NavPriceReturnNotice
+import com.pankajanand.historicalmf.ui.components.PeriodCaption
 import com.pankajanand.historicalmf.ui.components.RangeSelectorRow
 import com.pankajanand.historicalmf.ui.components.ReturnDistributionBars
 import com.pankajanand.historicalmf.ui.components.RollingReturnsChart
@@ -164,9 +167,17 @@ fun SchemeDetailScreen(
         benchmarkHistory = if (loaded != null) repository.getNavHistory(code) else emptyList()
     }
 
-    val rangePoints = remember(fullHistory, selectedRange) {
-        FinanceMath.filterByRange(fullHistory, selectedRange)
+    // One selection per range: the chart/risk point slice and the period return for the
+    // selected range come from the same pass, so the hero value and its window metadata
+    // can never disagree. The drawdown range and the full-history returns summary stay
+    // separate by design.
+    val selectedRangeSelection = remember(fullHistory, selectedRange) {
+        FinanceMath.selectRange(fullHistory, selectedRange)
     }
+    val rangePoints = selectedRangeSelection.rangePoints
+    val rangeReturn = selectedRangeSelection.periodReturn
+    val rangeMeta = periodMetaOf(rangeReturn, selectedRange.label, selectedRange.months)
+    val heroCaption = periodDetailCaption(rangeMeta, selectedRange.label, selectedRange.months)
     val categoryOverlayDetails = remember(rangePoints, peerHistories, analyticsEnabled) {
         if (!analyticsEnabled || peerHistories.isEmpty()) null
         else FinanceMath.calculateCategoryAverageOverlayDetails(rangePoints, peerHistories)
@@ -237,10 +248,6 @@ fun SchemeDetailScreen(
     }
     val calendarYears = remember(fullHistory, analyticsEnabled) {
         if (analyticsEnabled) FinanceMath.calculateCalendarAndMonthlyReturns(fullHistory) else emptyList()
-    }
-
-    val rangeReturn = remember(fullHistory, selectedRange) {
-        FinanceMath.calculateRangeReturn(fullHistory, selectedRange)
     }
 
     Scaffold(
@@ -373,20 +380,34 @@ fun SchemeDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        rangeReturn?.let { period ->
+                        if (rangeReturn != null) {
+                            val period = rangeReturn
+                            val heroLabel = if (s.supportsTotalReturnAnalytics) {
+                                selectedRange.label
+                            } else {
+                                "${selectedRange.label} NAV price return"
+                            }
+                            val heroValue = FinanceMath.formatPercent(period.absoluteReturnPercent) +
+                                (period.cagrPercent?.let { cagr ->
+                                    ", ${if (s.supportsTotalReturnAnalytics) "CAGR" else "NAV price CAGR"} ${FinanceMath.formatPercent(cagr)}"
+                                } ?: "")
+                            // Merge the return row and its window caption into one
+                            // accessibility announcement when a caption exists.
+                            val heroA11y = if (heroCaption != null) {
+                                periodAccessibilityText(heroLabel, heroValue, rangeMeta, selectedRange.label, selectedRange.months)
+                            } else null
                             Row(
-                                modifier = Modifier.weight(1f),
+                                modifier = (if (heroA11y != null) {
+                                    Modifier.clearAndSetSemantics { contentDescription = heroA11y }
+                                } else {
+                                    Modifier
+                                }).weight(1f),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                val absRet = period.absoluteReturnPercent
                                 Text(
-                                    if (s.supportsTotalReturnAnalytics) {
-                                        "${selectedRange.label}: ${FinanceMath.formatPercent(absRet)}"
-                                    } else {
-                                        "${selectedRange.label} NAV price return: ${FinanceMath.formatPercent(absRet)}"
-                                    },
+                                    "$heroLabel: ${FinanceMath.formatPercent(period.absoluteReturnPercent)}",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (absRet >= 0) gainColor() else lossColor()
+                                    color = if (period.absoluteReturnPercent >= 0) gainColor() else lossColor()
                                 )
                                 period.cagrPercent?.let { cagr ->
                                     Text(
@@ -400,7 +421,16 @@ fun SchemeDetailScreen(
                                     )
                                 }
                             }
-                        } ?: Spacer(Modifier.width(1.dp))
+                        } else if (fullHistory.size >= 2) {
+                            Text(
+                                "Not enough history for ${selectedRange.label} return",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(Modifier.width(1.dp))
+                        }
 
                         if (categoryOverlay != null) {
                             FilterChip(
@@ -413,6 +443,8 @@ fun SchemeDetailScreen(
                             )
                         }
                     }
+                    // Hidden for complete windows; disclosed for partial or off-target ones.
+                    PeriodCaption(heroCaption)
 
                     Spacer(Modifier.height(10.dp))
                     NavHistoryChart(
@@ -510,10 +542,72 @@ fun SchemeDetailScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        // Per-period metadata from the fund's own summary; a null rank with
+                        // a non-empty universe explains itself instead of a bare "—".
+                        val oneYearMeta = periodMetaOf(returnsSummary.periodReturns[TimeRange.ONE_YEAR], "1Y", 12L)
+                        val threeYearMeta = periodMetaOf(returnsSummary.periodReturns[TimeRange.THREE_YEARS], "3Y", 36L)
+                        val fiveYearMeta = periodMetaOf(returnsSummary.periodReturns[TimeRange.FIVE_YEARS], "5Y", 60L)
+                        val oneYearCaption = when {
+                            pr.rank1Y == null && pr.total1Y > 0 -> "No 1Y history"
+                            else -> periodTileCaption(oneYearMeta, "1Y", 12L)
+                        }
+                        val threeYearCaption = when {
+                            pr.rank3Y == null && pr.total3Y > 0 -> "No 3Y history"
+                            else -> periodTileCaption(threeYearMeta, "3Y", 36L)
+                        }
+                        val fiveYearCaption = when {
+                            pr.rank5Y == null && pr.total5Y > 0 -> "No 5Y history"
+                            else -> periodTileCaption(fiveYearMeta, "5Y", 60L)
+                        }
+                        fun rankValueSummary(rank: Int?, total: Int, topPercent: Int?, categoryAvg: Double?): String {
+                            val parts = mutableListOf(
+                                when {
+                                    rank != null -> "#$rank of $total"
+                                    total > 0 -> "no rank of $total"
+                                    else -> "no ranked funds"
+                                }
+                            )
+                            topPercent?.let { parts.add("Top $it%") }
+                            categoryAvg?.let { parts.add("category average ${FinanceMath.formatPercent(it)}") }
+                            return parts.joinToString(", ")
+                        }
+                        val oneYearA11y = if (oneYearCaption != null) {
+                            periodAccessibilityText(
+                                "1Y Rank",
+                                rankValueSummary(pr.rank1Y, pr.total1Y, pr.topPercent1Y, pr.categoryAvg1Y),
+                                oneYearMeta, "1Y", 12L
+                            )
+                        } else null
+                        val threeYearA11y = if (threeYearCaption != null) {
+                            periodAccessibilityText(
+                                "3Y Rank",
+                                rankValueSummary(pr.rank3Y, pr.total3Y, pr.topPercent3Y, pr.categoryAvg3Y),
+                                threeYearMeta, "3Y", 36L
+                            )
+                        } else null
+                        val fiveYearA11y = if (fiveYearCaption != null) {
+                            periodAccessibilityText(
+                                "5Y Rank",
+                                rankValueSummary(pr.rank5Y, pr.total5Y, pr.topPercent5Y, pr.categoryAvg5Y),
+                                fiveYearMeta, "5Y", 60L
+                            )
+                        } else null
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PeerRankTile("1Y Rank", pr.rank1Y, pr.total1Y, pr.topPercent1Y, pr.categoryAvg1Y, Modifier.weight(1f))
-                            PeerRankTile("3Y Rank", pr.rank3Y, pr.total3Y, pr.topPercent3Y, pr.categoryAvg3Y, Modifier.weight(1f))
-                            PeerRankTile("5Y Rank", pr.rank5Y, pr.total5Y, pr.topPercent5Y, pr.categoryAvg5Y, Modifier.weight(1f))
+                            PeerRankTile(
+                                "1Y Rank", pr.rank1Y, pr.total1Y, pr.topPercent1Y, pr.categoryAvg1Y,
+                                Modifier.weight(1f), caption = oneYearCaption, contentDescription = oneYearA11y
+                            )
+                            PeerRankTile(
+                                "3Y Rank", pr.rank3Y, pr.total3Y, pr.topPercent3Y, pr.categoryAvg3Y,
+                                Modifier.weight(1f), caption = threeYearCaption, contentDescription = threeYearA11y
+                            )
+                            PeerRankTile(
+                                "5Y Rank", pr.rank5Y, pr.total5Y, pr.topPercent5Y, pr.categoryAvg5Y,
+                                Modifier.weight(1f), caption = fiveYearCaption, contentDescription = fiveYearA11y
+                            )
+                        }
+                        if (listOf(oneYearCaption, threeYearCaption, fiveYearCaption).any { !it.isNullOrBlank() }) {
+                            PeriodCaption("Period notes show this fund's actual measured window.")
                         }
                         Text(
                             "Per-period counts differ when a peer lacks that history; averages exclude this fund; ties share the worst tied rank.",
@@ -524,11 +618,16 @@ fun SchemeDetailScreen(
                 }
             }
 
-            // 3. Direct vs Regular Cost Impact Card (hidden when no metric is computable)
+            // 3. Direct vs Regular Cost Impact Card (hidden when no metric is computable;
+            // incomplete period metadata alone still displays so the shared-window gap
+            // is explained rather than silently dropped).
             directRegComp?.takeIf { comp ->
                 comp.oneYearGapPct != null || comp.threeYearCagrGapPct != null ||
                     comp.fiveYearCagrGapPct != null || comp.fiveYearLumpsumExtraInr != null ||
-                    comp.fiveYearSipExtraInr != null
+                    comp.fiveYearSipExtraInr != null ||
+                    comp.oneYearPeriod?.isCompletePeriod == false ||
+                    comp.threeYearPeriod?.isCompletePeriod == false ||
+                    comp.fiveYearPeriod?.isCompletePeriod == false
             }?.let { comp ->
                 DirectRegularCard(comp = comp, onOpenSibling = onOpenScheme)
             }
@@ -539,15 +638,58 @@ fun SchemeDetailScreen(
             CleanCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Historical Returns", style = MaterialTheme.typography.titleMedium)
+                    // Trailing metadata for the six finite tiles: each caption comes from the
+                    // same PeriodReturn instance as its scalar tile, and complete windows
+                    // stay caption-free.
+                    fun tileMeta(range: TimeRange): PeriodMeta? =
+                        periodMetaOf(returnsSummary.periodReturns[range], range.label, range.months)
+                    fun tileCaption(range: TimeRange, value: Double?): String? =
+                        if (value == null) null else periodTileCaption(tileMeta(range), range.label, range.months)
+                    fun tileA11y(range: TimeRange, tileLabel: String, value: Double?): String? {
+                        val caption = tileCaption(range, value)
+                        return if (caption == null || value == null) null
+                        else periodAccessibilityText(tileLabel, FinanceMath.formatPercent(value), tileMeta(range), range.label, range.months)
+                    }
+                    val anyBaselineDrift = listOf(
+                        TimeRange.ONE_MONTH, TimeRange.THREE_MONTHS, TimeRange.SIX_MONTHS,
+                        TimeRange.ONE_YEAR, TimeRange.THREE_YEARS, TimeRange.FIVE_YEARS
+                    ).any { periodDisplayState(tileMeta(it)) == PeriodDisplayState.BASELINE_DRIFT }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricTile("1M Abs", returnsSummary.oneMonth, Modifier.weight(1f))
-                        MetricTile("3M Abs", returnsSummary.threeMonths, Modifier.weight(1f))
-                        MetricTile("6M Abs", returnsSummary.sixMonths, Modifier.weight(1f))
+                        MetricTile(
+                            "1M Abs", returnsSummary.oneMonth, Modifier.weight(1f),
+                            caption = tileCaption(TimeRange.ONE_MONTH, returnsSummary.oneMonth),
+                            contentDescription = tileA11y(TimeRange.ONE_MONTH, "1M Abs", returnsSummary.oneMonth)
+                        )
+                        MetricTile(
+                            "3M Abs", returnsSummary.threeMonths, Modifier.weight(1f),
+                            caption = tileCaption(TimeRange.THREE_MONTHS, returnsSummary.threeMonths),
+                            contentDescription = tileA11y(TimeRange.THREE_MONTHS, "3M Abs", returnsSummary.threeMonths)
+                        )
+                        MetricTile(
+                            "6M Abs", returnsSummary.sixMonths, Modifier.weight(1f),
+                            caption = tileCaption(TimeRange.SIX_MONTHS, returnsSummary.sixMonths),
+                            contentDescription = tileA11y(TimeRange.SIX_MONTHS, "6M Abs", returnsSummary.sixMonths)
+                        )
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricTile("1Y Abs", returnsSummary.oneYear, Modifier.weight(1f))
-                        MetricTile("3Y CAGR", returnsSummary.threeYearsCagr, Modifier.weight(1f))
-                        MetricTile("5Y CAGR", returnsSummary.fiveYearsCagr, Modifier.weight(1f))
+                        MetricTile(
+                            "1Y Abs", returnsSummary.oneYear, Modifier.weight(1f),
+                            caption = tileCaption(TimeRange.ONE_YEAR, returnsSummary.oneYear),
+                            contentDescription = tileA11y(TimeRange.ONE_YEAR, "1Y Abs", returnsSummary.oneYear)
+                        )
+                        MetricTile(
+                            "3Y CAGR", returnsSummary.threeYearsCagr, Modifier.weight(1f),
+                            caption = tileCaption(TimeRange.THREE_YEARS, returnsSummary.threeYearsCagr),
+                            contentDescription = tileA11y(TimeRange.THREE_YEARS, "3Y CAGR", returnsSummary.threeYearsCagr)
+                        )
+                        MetricTile(
+                            "5Y CAGR", returnsSummary.fiveYearsCagr, Modifier.weight(1f),
+                            caption = tileCaption(TimeRange.FIVE_YEARS, returnsSummary.fiveYearsCagr),
+                            contentDescription = tileA11y(TimeRange.FIVE_YEARS, "5Y CAGR", returnsSummary.fiveYearsCagr)
+                        )
+                    }
+                    if (anyBaselineDrift) {
+                        PeriodCaption(PERIOD_BASIS_NOTE)
                     }
                     HorizontalDivider(thickness = 0.75.dp, color = MaterialTheme.colorScheme.outlineVariant)
                     Row(
@@ -563,6 +705,16 @@ fun SchemeDetailScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                    // The risk window is the chart/risk slice, which may start later than
+                    // the requested cutoff on sparse history; disclose that when clamped.
+                    PeriodCaption(
+                        rangeWindowCaption(
+                            rangePoints.firstOrNull()?.date,
+                            rangePoints.lastOrNull()?.date,
+                            selectedRange.label,
+                            selectedRange.months
+                        )
+                    )
                     // Risk-free rate preset selector
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -608,6 +760,7 @@ fun SchemeDetailScreen(
                         InfoTile("Period High", riskMetrics.periodHigh?.let { FinanceMath.formatNav(it) } ?: "—", Modifier.weight(1f))
                         InfoTile("Period Low", riskMetrics.periodLow?.let { FinanceMath.formatNav(it) } ?: "—", Modifier.weight(1f))
                     }
+                    PeriodCaption(CAGR_BASIS_NOTE)
                 }
             }
             }
@@ -787,10 +940,20 @@ private fun PeerRankTile(
     total: Int,
     topPercent: Int?,
     categoryAvg: Double?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    caption: String? = null,
+    contentDescription: String? = null
 ) {
+    val description = contentDescription
     Column(
         modifier = modifier
+            .then(
+                if (description != null) {
+                    Modifier.clearAndSetSemantics { this.contentDescription = description }
+                } else {
+                    Modifier
+                }
+            )
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
             .padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -821,6 +984,10 @@ private fun PeerRankTile(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        if (!caption.isNullOrBlank()) {
+            Spacer(Modifier.height(2.dp))
+            PeriodCaption(caption, maxLines = 2)
+        }
     }
 }
 
@@ -831,6 +998,34 @@ private fun DirectRegularCard(
 ) {
     val sibling = if (comp.isViewingDirect) comp.regularScheme else comp.directScheme
     val siblingLabel = if (comp.isViewingDirect) "Regular" else "Direct"
+
+    // Paired period metadata behind the gap values. The domain already guarantees a
+    // non-null period implies a non-null gap, but the defensive branches keep a null
+    // gap + incomplete window explainable if that contract ever changes.
+    val oneYearMeta = periodMetaOf(comp.oneYearPeriod, "1Y", 12L)
+    val threeYearMeta = periodMetaOf(comp.threeYearPeriod, "3Y", 36L)
+    val fiveYearMeta = periodMetaOf(comp.fiveYearPeriod, "5Y", 60L)
+
+    fun gapExtras(meta: PeriodMeta?, value: Double?, tileLabel: String, periodLabel: String, months: Long): Pair<String?, String?> {
+        val insufficient = value == null && meta?.isCompletePeriod == false
+        val caption = if (insufficient) {
+            insufficientCommonHistoryCaption()
+        } else {
+            periodTileCaption(meta, periodLabel, months)
+        }
+        val description = if (caption == null) {
+            null
+        } else if (insufficient) {
+            insufficientCommonHistoryAccessibilityText(tileLabel)
+        } else {
+            periodAccessibilityText(tileLabel, value?.let { FinanceMath.formatPercent(it) } ?: "—", meta, periodLabel, months)
+        }
+        return caption to description
+    }
+
+    val (oneYearCaption, oneYearA11y) = gapExtras(oneYearMeta, comp.oneYearGapPct, "1Y Gap", "1Y", 12L)
+    val (threeYearCaption, threeYearA11y) = gapExtras(threeYearMeta, comp.threeYearCagrGapPct, "3Y CAGR Gap", "3Y", 36L)
+    val (fiveYearCaption, fiveYearA11y) = gapExtras(fiveYearMeta, comp.fiveYearCagrGapPct, "5Y CAGR Gap", "5Y", 60L)
 
     CleanCard {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -847,11 +1042,33 @@ private fun DirectRegularCard(
                 )
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricTile("1Y Gap", comp.oneYearGapPct, Modifier.weight(1f))
-                MetricTile("3Y CAGR Gap", comp.threeYearCagrGapPct, Modifier.weight(1f))
-                MetricTile("5Y CAGR Gap", comp.fiveYearCagrGapPct, Modifier.weight(1f))
+                MetricTile(
+                    "1Y Gap", comp.oneYearGapPct, Modifier.weight(1f),
+                    caption = oneYearCaption, contentDescription = oneYearA11y
+                )
+                MetricTile(
+                    "3Y CAGR Gap", comp.threeYearCagrGapPct, Modifier.weight(1f),
+                    caption = threeYearCaption, contentDescription = threeYearA11y
+                )
+                MetricTile(
+                    "5Y CAGR Gap", comp.fiveYearCagrGapPct, Modifier.weight(1f),
+                    caption = fiveYearCaption, contentDescription = fiveYearA11y
+                )
             }
             if (comp.fiveYearLumpsumExtraInr != null || comp.fiveYearSipExtraInr != null) {
+                // The 5Y backtest values only show for complete windows, but the heading
+                // still discloses a drifted baseline or a partial measurement window.
+                val wealthState = periodDisplayState(fiveYearMeta)
+                val wealthCaption = when (wealthState) {
+                    PeriodDisplayState.BASELINE_DRIFT -> periodDetailCaption(fiveYearMeta, "5Y", 60L)
+                    PeriodDisplayState.PARTIAL -> periodDetailCaption(fiveYearMeta, "5Y", 60L)
+                    else -> null
+                }
+                val wealthHeading = if (wealthState == PeriodDisplayState.PARTIAL) {
+                    "Extra wealth earned by Direct Plan (partial 5Y window)"
+                } else {
+                    "Extra wealth earned by Direct Plan (5Y actual)"
+                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -859,10 +1076,11 @@ private fun DirectRegularCard(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            "Extra wealth earned by Direct Plan (5Y actual)",
+                            wealthHeading,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        PeriodCaption(wealthCaption)
                         comp.fiveYearLumpsumExtraInr?.let { extra ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("₹1L Lumpsum", style = MaterialTheme.typography.bodySmall)
@@ -946,9 +1164,23 @@ private fun CalendarHeatmapCard(years: List<CalendarYearReturn>) {
 }
 
 @Composable
-private fun MetricTile(label: String, value: Double?, modifier: Modifier = Modifier) {
+private fun MetricTile(
+    label: String,
+    value: Double?,
+    modifier: Modifier = Modifier,
+    caption: String? = null,
+    contentDescription: String? = null
+) {
+    val description = contentDescription
     Column(
         modifier = modifier
+            .then(
+                if (description != null) {
+                    Modifier.clearAndSetSemantics { this.contentDescription = description }
+                } else {
+                    Modifier
+                }
+            )
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
             .padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -965,6 +1197,10 @@ private fun MetricTile(label: String, value: Double?, modifier: Modifier = Modif
                 else -> lossColor()
             }
         )
+        if (!caption.isNullOrBlank()) {
+            Spacer(Modifier.height(2.dp))
+            PeriodCaption(caption, maxLines = 2)
+        }
     }
 }
 
@@ -1189,19 +1425,30 @@ private fun FreefincalCaptureCard(
     consistencyResult: FreefincalConsistencyResult?,
     onPickBenchmark: () -> Unit
 ) {
+    val captureMeta = captureResult?.let { captureMetaOf(it) }
+    val captureUi = capturePeriodUiText(captureMeta)
+    val captureHeaderDescription = captureUi.accessibilityText
+
     CleanCard {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = (if (captureHeaderDescription != null) {
+                    Modifier.clearAndSetSemantics { contentDescription = captureHeaderDescription }
+                } else {
+                    Modifier
+                }).fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Capture & Consistency", style = MaterialTheme.typography.titleMedium)
-                TagBadge(
-                    text = "freefincal",
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TagBadge(
+                        text = "freefincal",
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    captureUi.badge?.let { TagBadge(it) }
+                }
             }
 
             OutlinedButton(
@@ -1258,6 +1505,9 @@ private fun FreefincalCaptureCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                // Partial-window disclosure: skipped interior months leave fewer monthly
+                // returns than the requested window covers (MAX reports only the gap).
+                PeriodCaption(captureUi.caption)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val ucr = captureResult.upsideCaptureRatioPct
                     val dcr = captureResult.downsideCaptureRatioPct
@@ -1414,6 +1664,8 @@ private fun CaptureKpiTile(
     }
 }
 
+// Human-readable average-year duration display (Fall/Recovery/Total underwater time),
+// not return discounting: XIRR/CAGR discounting uses actual days ÷ 365 in FinanceMath.
 private fun formatDuration(days: Long): String {
     return when {
         days >= 365L -> String.format("%.1f yr", days / 365.25)

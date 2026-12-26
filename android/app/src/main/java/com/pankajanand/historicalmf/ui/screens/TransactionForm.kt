@@ -2,6 +2,7 @@ package com.pankajanand.historicalmf.ui.screens
 
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
 import com.pankajanand.historicalmf.domain.Scheme
+import com.pankajanand.historicalmf.domain.TransactionPolicy
 import com.pankajanand.historicalmf.domain.TxType
 import java.time.LocalDate
 import java.util.Locale
@@ -34,22 +35,6 @@ internal fun resetTransactionFieldsForType(txType: TxType): TransactionFormReset
 private fun String.toFiniteDoubleOrNull(): Double? =
     toDoubleOrNull()?.takeIf { it.isFinite() }
 
-/**
- * Rejects type/scheme combinations that would double-count income already in NAV
- * (cash DIVIDEND on a reinvesting Growth plan) or credit bonus units to a plan
- * that cannot receive them. Unknown/Other option metadata soft-allows the entry.
- */
-internal fun transactionTypeSchemeMismatch(txType: TxType, optionType: String): String? {
-    val option = optionType.trim().lowercase(Locale.ENGLISH)
-    return when {
-        txType == TxType.DIVIDEND && option == "growth" ->
-            "Growth plans reinvest income in NAV, so a cash dividend cannot be recorded for this plan. Choose an IDCW plan."
-        txType == TxType.BONUS && (option == "growth" || option == "idcw") ->
-            "Bonus units are allotted only under the Bonus option. Check that the selected fund is a Bonus plan."
-        else -> null
-    }
-}
-
 internal fun parseTransactionForm(
     scheme: Scheme?,
     txType: TxType,
@@ -67,8 +52,8 @@ internal fun parseTransactionForm(
         scheme == null -> TransactionFormResult.Invalid("Please choose a mutual fund.")
         date == null -> TransactionFormResult.Invalid("Enter date as YYYY-MM-DD.")
         date.isAfter(LocalDate.now()) -> TransactionFormResult.Invalid("Enter a date no later than today.")
-        transactionTypeSchemeMismatch(txType, scheme.optionType) != null ->
-            TransactionFormResult.Invalid(transactionTypeSchemeMismatch(txType, scheme.optionType)!!)
+        TransactionPolicy.transactionTypeSchemeMismatch(txType, scheme.optionType) != null ->
+            TransactionFormResult.Invalid(TransactionPolicy.transactionTypeSchemeMismatch(txType, scheme.optionType)!!)
         txType == TxType.DIVIDEND -> {
             if (amount == null || amount <= 0) {
                 TransactionFormResult.Invalid("Enter a valid amount.")

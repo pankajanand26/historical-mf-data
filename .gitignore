@@ -20,3 +20,4 @@ android/*.keystore
 android/*.apk
 android/*.aab
 android/google-services.json
+android/.kotlin/

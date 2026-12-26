@@ -2,6 +2,7 @@ package com.pankajanand.historicalmf.data
 
 import com.pankajanand.historicalmf.domain.PortfolioMath
 import com.pankajanand.historicalmf.domain.PortfolioTransaction
+import com.pankajanand.historicalmf.domain.TransactionPolicy
 import com.pankajanand.historicalmf.domain.TxType
 import java.time.LocalDate
 import java.util.Locale
@@ -16,12 +17,24 @@ interface PortfolioTransactionStore {
 /**
  * Persists portfolio transactions behind the same sell validation used by
  * [PortfolioMath.computeSchemePerformance], so new invalid SELL rows cannot be stored.
+ * [optionTypeForScheme] resolves a scheme's canonical option type for the income/bonus
+ * entry guard (DIVIDEND on Growth, BONUS on Growth/IDCW); it is consulted only for
+ * DIVIDEND/BONUS writes and defaults to soft-allowing everything.
  */
-class PortfolioLedger(private val store: PortfolioTransactionStore) {
+class PortfolioLedger(
+    private val store: PortfolioTransactionStore,
+    private val optionTypeForScheme: (Int) -> String? = { null }
+) {
 
     private val writeLock = Any()
 
-    fun getAllTransactions(): List<PortfolioTransaction> = store.getAllTransactions()
+    /**
+     * Common canonicalized read resolver: every read and every validation path sees the
+     * canonical row shape (BUY/SELL amounts from (units, nav), DIVIDEND cash-only,
+     * BONUS units-only) without rewriting persisted legacy rows.
+     */
+    fun getAllTransactions(): List<PortfolioTransaction> =
+        store.getAllTransactions().map { TransactionPolicy.canonicalizeTransaction(it) }
 
     fun addTransaction(tx: PortfolioTransaction): Long = synchronized(writeLock) {
         if (tx.date.isAfter(LocalDate.now())) {
@@ -32,23 +45,25 @@ class PortfolioLedger(private val store: PortfolioTransactionStore) {
                 if (!tx.amount.isFinite() || tx.amount <= 0.0) {
                     throw IllegalArgumentException("Enter a valid amount.")
                 }
-                if (!PortfolioMath.hasHeldUnitsOnOrBefore(store.getAllTransactions(), tx.schemeCode, tx.date)) {
+                if (!PortfolioMath.hasHeldUnitsOnOrBefore(getAllTransactions(), tx.schemeCode, tx.date)) {
                     throw IllegalArgumentException(
                         "Cannot record dividend: no units have been held in this fund on or before ${tx.date}."
                     )
                 }
+                optionMismatchFor(tx)?.let { throw IllegalArgumentException(it) }
                 tx.copy(nav = 0.0, units = 0.0)
             }
             TxType.BONUS -> {
                 if (!tx.units.isFinite() || tx.units <= 0.0) {
                     throw IllegalArgumentException("Enter valid units.")
                 }
-                val unitsHeld = PortfolioMath.unitsHeldOnDate(store.getAllTransactions(), tx.schemeCode, tx.date)
+                val unitsHeld = PortfolioMath.unitsHeldOnDate(getAllTransactions(), tx.schemeCode, tx.date)
                 if (unitsHeld <= PortfolioMath.UNIT_EPSILON) {
                     throw IllegalArgumentException(
                         "Cannot record bonus units: no units are held in this fund on ${tx.date}."
                     )
                 }
+                optionMismatchFor(tx)?.let { throw IllegalArgumentException(it) }
                 tx.copy(amount = 0.0, nav = 0.0)
             }
             TxType.BUY, TxType.SELL -> {
@@ -64,7 +79,7 @@ class PortfolioLedger(private val store: PortfolioTransactionStore) {
                     throw IllegalArgumentException("Enter valid units or NAV.")
                 }
                 if (tx.txType == TxType.SELL) {
-                    sellValidationMessage(store.getAllTransactions(), tx.schemeCode, tx.date, tx.units)?.let {
+                    sellValidationMessage(getAllTransactions(), tx.schemeCode, tx.date, tx.units)?.let {
                         throw IllegalArgumentException(it)
                     }
                 }
@@ -91,7 +106,7 @@ class PortfolioLedger(private val store: PortfolioTransactionStore) {
      * become invalid as a result (e.g. deleting a BUY that a later SELL relied on).
      */
     fun deleteTransaction(id: Long): List<PortfolioTransaction> = synchronized(writeLock) {
-        val all = store.getAllTransactions()
+        val all = getAllTransactions()
         val target = all.firstOrNull { it.id == id }
         val invalidated = if (target != null) {
             val oversoldBefore = PortfolioMath.findOversoldSells(all, target.schemeCode)
@@ -105,6 +120,13 @@ class PortfolioLedger(private val store: PortfolioTransactionStore) {
         store.deleteTransaction(id)
         invalidated
     }
+
+    /**
+     * Option-type guard for income/bonus entries. Only ever called for DIVIDEND/BONUS;
+     * BUY/SELL never consult the resolver.
+     */
+    private fun optionMismatchFor(tx: PortfolioTransaction): String? =
+        TransactionPolicy.transactionTypeSchemeMismatch(tx.txType, optionTypeForScheme(tx.schemeCode))
 
     private fun sellValidationMessage(
         existingTransactions: List<PortfolioTransaction>,

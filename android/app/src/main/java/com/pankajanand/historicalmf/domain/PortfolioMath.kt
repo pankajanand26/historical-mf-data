@@ -24,7 +24,9 @@ object PortfolioMath {
         val dividendIncome: Double = 0.0,
         val bonusUnits: Double = 0.0,
         /** Net capital contributed to this scheme: BUY costs minus valid SELL proceeds. */
-        val netInvested: Double = 0.0
+        val netInvested: Double = 0.0,
+        /** Total canonical BUY cost ever contributed (before SELL proceeds), for gross-invested disclosures. */
+        val grossBuyAmount: Double = 0.0
     )
 
     sealed interface SellValidation {
@@ -51,19 +53,23 @@ object PortfolioMath {
         var dividendIncome = 0.0
         var bonusUnits = 0.0
         var netInvested = 0.0
+        var grossBuyAmount = 0.0
         var seenBuy = false
         val cashFlows = mutableListOf<CashFlow>()
 
         for (tx in ordered) {
             when (tx.txType) {
                 TxType.BUY -> {
-                    if (tx.units.isFinite() && tx.units > UNIT_EPSILON) seenBuy = true
-                    val tradeAmount = canonicalTradeAmount(tx)
+                    // Degenerate BUY rows (zero/negative/non-finite units or no usable
+                    // canonical amount) are quarantined from every accumulator.
+                    val tradeAmount = replayEligibleBuyAmount(tx) ?: continue
+                    seenBuy = true
                     val totalCostBefore = unitsHeld * avgCostNav
                     val newUnits = unitsHeld + tx.units
                     avgCostNav = if (newUnits > 0.0) (totalCostBefore + tradeAmount) / newUnits else 0.0
                     unitsHeld = newUnits
                     netInvested += tradeAmount
+                    grossBuyAmount += tradeAmount
                     cashFlows.add(CashFlow(tx.date, -tradeAmount))
                 }
                 TxType.DIVIDEND -> {
@@ -94,10 +100,16 @@ object PortfolioMath {
                     val sellUnits = minOf(tx.units, unitsHeld).coerceAtLeast(0.0)
                     if (sellUnits <= 0.0) continue
                     realizedPnl += (tx.nav - avgCostNav) * sellUnits
-                    unitsHeld = (unitsHeld - sellUnits).coerceAtLeast(0.0)
-                    if (unitsHeld < UNIT_EPSILON) {
+                    // Dust write-off: a residual sub-epsilon balance is written off at the
+                    // pre-sell average cost instead of lingering as a phantom holding.
+                    val remainingUnits = (unitsHeld - sellUnits).coerceAtLeast(0.0)
+                    val remainingCost = remainingUnits * avgCostNav
+                    if (remainingUnits <= UNIT_EPSILON) {
+                        realizedPnl -= remainingCost
                         unitsHeld = 0.0
                         avgCostNav = 0.0
+                    } else {
+                        unitsHeld = remainingUnits
                     }
                     // Use the same canonical quantity as realized P&L for the cash flow.
                     val proceeds = sellUnits * tx.nav
@@ -114,7 +126,8 @@ object PortfolioMath {
             cashFlows = cashFlows,
             dividendIncome = dividendIncome,
             bonusUnits = bonusUnits,
-            netInvested = netInvested
+            netInvested = netInvested,
+            grossBuyAmount = grossBuyAmount
         )
     }
 
@@ -122,18 +135,21 @@ object PortfolioMath {
      * (units, nav) is authoritative for BUY/SELL: the trade amount is always units * nav.
      * This keeps cost basis, display, export and valuation on the same basis even for
      * legacy rows whose stored amount drifted from units * nav. Other transaction types
-     * return their stored amount unchanged.
+     * return their stored amount unchanged. Owned by [TransactionPolicy].
      */
-    fun canonicalTradeAmount(tx: PortfolioTransaction): Double =
-        if (tx.txType == TxType.BUY || tx.txType == TxType.SELL) {
-            canonicalTradeAmount(tx.amount, tx.nav, tx.units)
-        } else {
-            tx.amount
-        }
+    fun canonicalTradeAmount(tx: PortfolioTransaction): Double = TransactionPolicy.canonicalTradeAmount(tx)
 
-    private fun canonicalTradeAmount(amount: Double, nav: Double, units: Double): Double {
-        val canonical = units * nav
-        return if (canonical.isFinite() && canonical > 0.0) canonical else amount
+    /**
+     * A BUY is replay-eligible only with positive finite units and a positive finite
+     * canonical amount (positive units with a zero/invalid NAV fall back to the stored
+     * amount). Degenerate BUY rows are quarantined from every replay surface — units,
+     * cost basis, seenBuy, net invested, cash flows, gross BUY amount and all sell
+     * validation — instead of corrupting accumulators.
+     */
+    internal fun replayEligibleBuyAmount(tx: PortfolioTransaction): Double? {
+        if (tx.txType != TxType.BUY) return null
+        if (!tx.units.isFinite() || tx.units <= 0.0) return null
+        return canonicalTradeAmount(tx).takeIf { it.isFinite() && it > 0.0 }
     }
 
     /** Units held in [schemeCode] on [date] (inclusive), in canonical (date, id) order. */
@@ -146,9 +162,9 @@ object PortfolioMath {
     ).unitsHeld
 
     /**
-     * True when at least one BUY has been recorded for [schemeCode] on or before [date].
-     * A dividend payout can arrive after a full redemption, so it only needs a prior holding
-     * history rather than units still held on the payout date.
+     * True when at least one replay-eligible BUY has been recorded for [schemeCode] on or
+     * before [date]. A dividend payout can arrive after a full redemption, so it only needs
+     * a prior holding history rather than units still held on the payout date.
      */
     fun hasHeldUnitsOnOrBefore(
         transactions: List<PortfolioTransaction>,
@@ -158,18 +174,19 @@ object PortfolioMath {
         it.schemeCode == schemeCode &&
             !it.date.isAfter(date) &&
             it.txType == TxType.BUY &&
-            it.units.isFinite() &&
-            it.units > UNIT_EPSILON
+            replayEligibleBuyAmount(it) != null
     }
 
     /**
-     * Latest positive NAV from a BUY/SELL transaction, used only when scheme metadata is
-     * unavailable. DIVIDEND/BONUS rows carry a zero NAV and must not zero out a holding.
+     * Latest positive NAV from an eligible BUY or a SELL transaction, used only when scheme
+     * metadata is unavailable. DIVIDEND/BONUS rows carry a zero NAV and must not zero out a
+     * holding, and degenerate BUY rows are not trades at all.
      */
     fun latestTradeNav(transactions: List<PortfolioTransaction>): Double? =
         transactions
             .filter {
-                (it.txType == TxType.BUY || it.txType == TxType.SELL) &&
+                (it.txType == TxType.BUY && replayEligibleBuyAmount(it) != null ||
+                    it.txType == TxType.SELL) &&
                     it.nav.isFinite() &&
                     it.nav > 0.0
             }
@@ -195,7 +212,7 @@ object PortfolioMath {
         // The new sell gets the highest id, so it orders after every existing same-date row and
         // before any later-dated transaction. Replay those later transactions with and without
         // the candidate to reject sells that would silently invalidate a later SELL.
-        var heldAfter = (heldAtDate - units).let { if (it < UNIT_EPSILON) 0.0 else it }
+        var heldAfter = (heldAtDate - units).let { if (it <= UNIT_EPSILON) 0.0 else it }
         var heldBefore = heldAtDate
         for (tx in schemeTxs) {
             if (!tx.date.isAfter(date)) continue
@@ -207,6 +224,8 @@ object PortfolioMath {
                     continue
                 }
                 TxType.BUY -> {
+                    // Ineligible degenerate BUYs contribute no units to the replay.
+                    if (replayEligibleBuyAmount(tx) == null) continue
                     heldAfter += tx.units
                     heldBefore += tx.units
                     continue
@@ -240,7 +259,7 @@ object PortfolioMath {
         val oversold = mutableListOf<PortfolioTransaction>()
         for (tx in ordered) {
             when (tx.txType) {
-                TxType.BUY -> unitsHeld += tx.units
+                TxType.BUY -> if (replayEligibleBuyAmount(tx) != null) unitsHeld += tx.units
                 TxType.BONUS -> unitsHeld = addBonusUnits(unitsHeld, tx.units)
                 TxType.DIVIDEND -> Unit
                 TxType.SELL -> {
@@ -263,6 +282,6 @@ object PortfolioMath {
     private fun unitsAfterSell(unitsHeld: Double, sellUnits: Double): Double {
         if (unitsHeld <= UNIT_EPSILON) return 0.0
         val remaining = (unitsHeld - minOf(sellUnits, unitsHeld)).coerceAtLeast(0.0)
-        return if (remaining < UNIT_EPSILON) 0.0 else remaining
+        return if (remaining <= UNIT_EPSILON) 0.0 else remaining
     }
 }

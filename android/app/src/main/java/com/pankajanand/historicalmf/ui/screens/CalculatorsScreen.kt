@@ -38,6 +38,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,7 +53,9 @@ import com.pankajanand.historicalmf.domain.SipSimulationOutcome
 import com.pankajanand.historicalmf.ui.components.CleanCard
 import com.pankajanand.historicalmf.ui.components.InvestedVsValueChart
 import com.pankajanand.historicalmf.ui.components.NavPriceReturnNotice
+import com.pankajanand.historicalmf.ui.components.PeriodCaption
 import com.pankajanand.historicalmf.ui.components.SchemePickerDialog
+import com.pankajanand.historicalmf.ui.components.TagBadge
 import com.pankajanand.historicalmf.ui.theme.gainColor
 import com.pankajanand.historicalmf.ui.theme.lossColor
 import java.time.LocalDate
@@ -105,30 +109,31 @@ fun CalculatorsScreen(
     // Historical backtests (SIP XIRR / lumpsum CAGR) need Growth NAVs, which approximate
     // total return. IDCW/Bonus NAV price histories exclude distributions/bonus units.
     val backtestAllowed = selectedScheme?.supportsTotalReturnAnalytics == true
-    // schemeHistory comes from repository.getNavHistory, already cleaned.
+    // schemeHistory comes from repository.getNavHistory, already cleaned. The requested
+    // window is passed to the simulators unclamped: each simulator selects its own
+    // effective start (first NAV on/after the requested start), so values are unchanged
+    // while the result's requested-vs-effective metadata stays truthful.
     val endDate = remember(schemeHistory) { schemeHistory.lastOrNull()?.date ?: LocalDate.now() }
-    val startDate = remember(schemeHistory, backtestYears, endDate) {
-        val candidate = endDate.minusYears(backtestYears.toLong())
-        val first = schemeHistory.firstOrNull()?.date
-        if (first != null && candidate.isBefore(first)) first else candidate
+    val requestedStartDate = remember(endDate, backtestYears) {
+        endDate.minusYears(backtestYears.toLong())
     }
 
-    val sipOutcome = remember(isBacktestMode, isSip, selectedScheme, schemeHistory, amount, startDate, endDate, stepUpPercent, backtestAllowed) {
+    val sipOutcome = remember(isBacktestMode, isSip, selectedScheme, schemeHistory, amount, requestedStartDate, endDate, stepUpPercent, backtestAllowed) {
         val s = selectedScheme
         if (!isBacktestMode || !isSip || !backtestAllowed || s == null || schemeHistory.size < 2 || amount <= 0.0) {
             null
         } else {
-            FinanceMath.simulateSipOutcome(s.schemeCode, s.schemeName, schemeHistory, amount, startDate, endDate, stepUpPercent)
+            FinanceMath.simulateSipOutcome(s.schemeCode, s.schemeName, schemeHistory, amount, requestedStartDate, endDate, stepUpPercent)
         }
     }
 
-    val backtestResult = remember(isBacktestMode, isSip, selectedScheme, schemeHistory, amount, startDate, endDate, stepUpPercent, sipOutcome, backtestAllowed) {
+    val backtestResult = remember(isBacktestMode, isSip, selectedScheme, schemeHistory, amount, requestedStartDate, endDate, stepUpPercent, sipOutcome, backtestAllowed) {
         val s = selectedScheme ?: return@remember null
         if (!isBacktestMode || !backtestAllowed || schemeHistory.size < 2 || amount <= 0.0) return@remember null
         if (isSip) {
             (sipOutcome as? SipSimulationOutcome.Completed)?.result
         } else {
-            FinanceMath.simulateLumpsum(s.schemeCode, s.schemeName, schemeHistory, amount, startDate, endDate)
+            FinanceMath.simulateLumpsum(s.schemeCode, s.schemeName, schemeHistory, amount, requestedStartDate, endDate)
         }
     }
 
@@ -275,9 +280,30 @@ fun CalculatorsScreen(
                                     )
                                 }
                             }
+                            val lookbackLabel = "${backtestYears}Y"
+                            val lookbackMonths = backtestYears * 12L
+                            val simMeta = backtestResult?.let {
+                                periodMetaOf(
+                                    it.effectiveStartDate, it.effectiveEndDate, it.days, it.isCompletePeriod,
+                                    lookbackLabel, lookbackMonths
+                                )
+                            }
+                            // Disclose the requested window; when the effective start is
+                            // more than normal drift after the requested start, also show
+                            // how much of the requested lookback was actually covered.
+                            val clampedSuffix = if (
+                                simMeta != null &&
+                                simMeta.startDate != null &&
+                                simMeta.startDate!!.isAfter(requestedStartDate.plusDays(PERIOD_DRIFT_DISCLOSURE_DAYS)) &&
+                                simMeta.days != null
+                            ) {
+                                " · ${formatCoverage(simMeta.days!!)} of $lookbackLabel requested"
+                            } else {
+                                ""
+                            }
                             Text(
                                 if (backtestAllowed) {
-                                    "Window: $startDate → $endDate (${schemeHistory.size} NAV points locally)"
+                                    "Window: ${formatPeriodDate(requestedStartDate)} → ${formatPeriodDate(endDate)}$clampedSuffix (${schemeHistory.size} NAV points locally)"
                                 } else {
                                     "Historical backtest unavailable for non-Growth plans — choose a Growth plan."
                                 },
@@ -329,9 +355,32 @@ fun CalculatorsScreen(
             if (isBacktestMode && backtestResult != null) {
                 val res = backtestResult
                 val gainPositive = res.absoluteGain >= 0
+                val lookbackLabel = "${backtestYears}Y"
+                val lookbackMonths = backtestYears * 12L
+                val simMeta = periodMetaOf(
+                    res.effectiveStartDate, res.effectiveEndDate, res.days, res.isCompletePeriod,
+                    lookbackLabel, lookbackMonths
+                )
+                val periodCaptionText = periodRequestedCaption(simMeta, lookbackLabel, lookbackMonths)
+                val periodA11y = periodAccessibilityText(
+                    "Period",
+                    "${formatPeriodDate(res.effectiveStartDate)} to ${formatPeriodDate(res.effectiveEndDate)}",
+                    simMeta,
+                    lookbackLabel,
+                    lookbackMonths
+                )
                 CleanCard {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Backtest Result", style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Backtest Result", style = MaterialTheme.typography.titleMedium)
+                            if (!res.isCompletePeriod) {
+                                TagBadge(PARTIAL_PERIOD_BADGE)
+                            }
+                        }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             CalcStat("Total Invested", FinanceMath.formatInr(res.totalInvested))
                             CalcStat("Current Value", FinanceMath.formatInr(res.currentValue), bold = true)
@@ -355,8 +404,16 @@ fun CalculatorsScreen(
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             CalcStat("Installments", "${res.installmentsCount}")
-                            CalcStat("Period", "${res.effectiveStartDate} → ${res.effectiveEndDate}")
+                            CalcStat(
+                                "Period",
+                                "${formatPeriodDate(res.effectiveStartDate)} → ${formatPeriodDate(res.effectiveEndDate)}",
+                                contentDescription = periodA11y
+                            )
                         }
+                        // Complete windows stay caption-free; partial ones disclose the
+                        // covered share of the requested lookback.
+                        PeriodCaption(periodCaptionText)
+                        PeriodCaption(annualizationBasisNote(isSip))
                         InvestedVsValueChart(series = res.series)
                     }
                 }
@@ -416,9 +473,17 @@ private fun CalcStat(
     label: String,
     value: String,
     valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
-    bold: Boolean = false
+    bold: Boolean = false,
+    contentDescription: String? = null
 ) {
-    Column {
+    val description = contentDescription
+    Column(
+        modifier = if (description != null) {
+            Modifier.clearAndSetSemantics { this.contentDescription = description }
+        } else {
+            Modifier
+        }
+    ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
             value,

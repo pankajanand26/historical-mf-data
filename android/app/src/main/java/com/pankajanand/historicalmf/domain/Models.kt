@@ -1,6 +1,7 @@
 package com.pankajanand.historicalmf.domain
 
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
 /**
  * Basis of a plan's NAV history for return calculations.
@@ -62,20 +63,20 @@ data class Scheme(
             return curr - prev
         }
 
-    val sebiInfo: SebiCategoryInfo
-        get() = SebiCategories.classify(category)
+    // Derived metadata is cached EAGERLY in body properties (not lazy, not getters) so
+    // repeated UI/list access does not reclassify; day-change stays live above because
+    // it must reflect the newest latest/prev NAVs. Body properties are excluded from the
+    // data-class equals/hashCode/toString/copy/componentN surface: only primary
+    // constructor fields participate, and every copy recomputes from its new args.
+    val sebiInfo: SebiCategoryInfo = SebiCategories.classify(category)
+    val shortAmc: String = amc.replace("Mutual Fund", "").trim().ifBlank { "Other AMC" }
+    val returnBasis: ReturnBasis = ReturnBasis.forOptionType(optionType)
 
     val sebiGroup: SebiGroup
         get() = sebiInfo.group
 
     val shortCategory: String
         get() = sebiInfo.name
-
-    val shortAmc: String
-        get() = amc.replace("Mutual Fund", "").trim().ifBlank { "Other AMC" }
-
-    val returnBasis: ReturnBasis
-        get() = ReturnBasis.forOptionType(optionType)
 
     /**
      * True only for Growth options, where NAV changes approximate total return and
@@ -135,7 +136,22 @@ data class ReturnsSummary(
     val threeYearsCagr: Double? = null,
     val fiveYearsCagr: Double? = null,
     val maxReturn: Double? = null,
-    val maxIsAnnualized: Boolean = false
+    val maxIsAnnualized: Boolean = false,
+    /**
+     * Per-period metadata for the six finite tiles (1M/3M/6M/1Y/3Y/5Y; no 10Y, no MAX).
+     * Each entry is the same [PeriodReturn] instance its scalar tile was derived from,
+     * so callers can label or inspect the real measurement window behind a tile.
+     */
+    val periodReturns: Map<TimeRange, PeriodReturn> = emptyMap(),
+    /**
+     * MAX window metadata: actual first/last clean NAV dates, elapsed days, and
+     * completeness. Defaults describe an unpopulated summary (fewer than two
+     * clean NAVs); a populated summary is always complete for MAX by definition.
+     */
+    val startDate: LocalDate? = null,
+    val endDate: LocalDate? = null,
+    val days: Long? = null,
+    val isCompletePeriod: Boolean = false
 )
 
 /**
@@ -151,7 +167,20 @@ data class PeriodReturn(
     val absoluteReturnPercent: Double,
     val cagrPercent: Double?,
     val returnPercent: Double,
-    val isAnnualized: Boolean
+    val isAnnualized: Boolean,
+    /**
+     * Calendar window the caller requested. Defaults describe a window measured
+     * exactly as requested; production selectors pass the real requested dates so
+     * a shrunken window (late-starting or early-ending history) stays visible.
+     */
+    val requestedStartDate: LocalDate = startDate,
+    val requestedEndDate: LocalDate = endDate,
+    /**
+     * True only when the actual measurement window covers the requested window:
+     * the baseline is not after the requested start and the end is not before
+     * the requested end.
+     */
+    val isCompletePeriod: Boolean = !startDate.isAfter(requestedStartDate) && !endDate.isBefore(requestedEndDate)
 )
 
 data class RiskMetrics(
@@ -200,7 +229,17 @@ data class FreefincalCaptureResult(
     val downsideCaptureRatioPct: Double?,
     val captureRatio: Double?,
     val fundUlcerIndex: Double?,
-    val benchUlcerIndex: Double?
+    val benchUlcerIndex: Double?,
+    /** Requested window length in months; null for MAX. */
+    val requestedMonths: Long? = null,
+    /** Days spanned by the aligned fund window (fund dates, not benchmark dates). */
+    val days: Long = ChronoUnit.DAYS.between(startDate, endDate),
+    /**
+     * False when interior months were skipped (misaligned month-ends or missing
+     * common months), so fewer monthly returns were produced than the requested
+     * window covers. Existing values are unaffected and stay non-null.
+     */
+    val isCompletePeriod: Boolean = true
 )
 
 /**
@@ -269,7 +308,11 @@ data class DirectRegularComparison(
     val fiveYearLumpsumDirectValue: Double?,
     val fiveYearLumpsumRegularValue: Double?,
     val fiveYearSipDirectValue: Double?,
-    val fiveYearSipRegularValue: Double?
+    val fiveYearSipRegularValue: Double?,
+    /** Paired period metadata for the aligned windows behind the 1Y/3Y/5Y gap values. */
+    val oneYearPeriod: PeriodReturn? = null,
+    val threeYearPeriod: PeriodReturn? = null,
+    val fiveYearPeriod: PeriodReturn? = null
 )
 
 /**
@@ -342,7 +385,17 @@ data class InvestmentSimulationResult(
     val installmentsCount: Int,
     val effectiveStartDate: LocalDate,
     val effectiveEndDate: LocalDate,
-    val series: List<SimulationPoint>
+    val series: List<SimulationPoint>,
+    /**
+     * Window the caller requested; the effective dates may start later (late
+     * NAV history) or end earlier (truncated history) than requested.
+     */
+    val requestedStartDate: LocalDate = effectiveStartDate,
+    val requestedEndDate: LocalDate = effectiveEndDate,
+    /** Days spanned by the effective window actually used. */
+    val days: Long = ChronoUnit.DAYS.between(effectiveStartDate, effectiveEndDate),
+    /** True only when the effective window covers the whole requested window. */
+    val isCompletePeriod: Boolean = !effectiveStartDate.isAfter(requestedStartDate) && !effectiveEndDate.isBefore(requestedEndDate)
 )
 
 enum class SipDataIssue {
@@ -455,7 +508,18 @@ data class PortfolioSummary(
     val bonusUnits: Double = 0.0,
     val holdings: List<HoldingSummary> = emptyList(),
     val categoryAllocation: List<AllocationSlice> = emptyList(),
-    val amcAllocation: List<AllocationSlice> = emptyList()
+    val amcAllocation: List<AllocationSlice> = emptyList(),
+    /**
+     * Total return amount: [totalPnl] plus recorded [dividendIncome] (cash payouts are
+     * part of total return even though they are excluded from NAV-price P&L).
+     */
+    val totalReturnAmount: Double = 0.0,
+    /**
+     * Total return percent: [totalReturnAmount] ÷ total replay-eligible BUY contributions
+     * across all schemes (gross canonical BUY cost, including fully redeemed ones).
+     * Null when there are no BUY contributions or the value is non-finite.
+     */
+    val totalReturnPercent: Double? = null
 )
 
 data class DbStats(

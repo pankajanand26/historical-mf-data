@@ -30,6 +30,9 @@ internal fun buildPortfolioSummary(
     var totalDividendIncome = 0.0
     var totalBonusUnits = 0.0
     var totalNetInvested = 0.0
+    // Gross canonical BUY contributions aggregate for every scheme, regardless of whether
+    // a holding remains after sells (readied for total-return disclosures in a later pass).
+    var totalGrossBuyAmount = 0.0
 
     for ((code, schemeTxs) in grouped) {
         val scheme = schemeForCode(code)
@@ -43,8 +46,12 @@ internal fun buildPortfolioSummary(
         totalDividendIncome += performance.dividendIncome
         totalBonusUnits += performance.bonusUnits
         totalNetInvested += performance.netInvested
+        totalGrossBuyAmount += performance.grossBuyAmount
 
-        if (unitsHeld > PortfolioMath.UNIT_EPSILON) {
+        // Residual SELL dust is already written off to zero by the replay, so any positive
+        // balance here is a genuine (possibly sub-epsilon) BUY holding and keeps its cost
+        // basis and valuation.
+        if (unitsHeld > 0.0) {
             val latestNav = scheme?.latestNav ?: PortfolioMath.latestTradeNav(schemeTxs) ?: 0.0
             val prevNav = scheme?.prevNav
             val currentVal = unitsHeld * latestNav
@@ -58,9 +65,13 @@ internal fun buildPortfolioSummary(
             } ?: today
             // A stale local NAV (e.g. a BUY recorded after the last sync) must not date the
             // terminal value before the latest unit-changing transaction it values.
-            // DIVIDENDs change no units, so a late payout must not extend the horizon.
+            // DIVIDENDs change no units, so a late payout must not extend the horizon, and
+            // degenerate BUY rows are not real unit changes either.
             val lastUnitChangeDate = schemeTxs
-                .filter { it.txType == TxType.BUY || it.txType == TxType.SELL || it.txType == TxType.BONUS }
+                .filter {
+                    it.txType == TxType.SELL || it.txType == TxType.BONUS ||
+                        (it.txType == TxType.BUY && PortfolioMath.replayEligibleBuyAmount(it) != null)
+                }
                 .maxOfOrNull { it.date } ?: parsedValuationDate
             val valuationDate = maxOf(parsedValuationDate, lastUnitChangeDate)
 
@@ -107,13 +118,24 @@ internal fun buildPortfolioSummary(
 
     val portfolioXirr = FinanceMath.calculateXirr(portfolioCashFlows)
 
+    // Total return = NAV-price P&L plus recorded dividends, measured against the gross
+    // canonical BUY contributions of every scheme (fully redeemed ones included).
+    val totalPnl = totalRealized + totalUnrealized
+    val totalReturnAmount = totalPnl + totalDividendIncome
+    val totalReturnPercent = if (totalGrossBuyAmount > 0.0 && totalGrossBuyAmount.isFinite()) {
+        val pct = (totalReturnAmount / totalGrossBuyAmount) * 100.0
+        if (pct.isFinite()) pct else null
+    } else {
+        null
+    }
+
     return PortfolioSummary(
         totalInvested = totalInvested,
         currentValue = totalCurrent,
         unrealizedPnl = totalUnrealized,
         unrealizedPnlPercent = totalUnrealizedPct,
         realizedPnl = totalRealized,
-        totalPnl = totalRealized + totalUnrealized,
+        totalPnl = totalPnl,
         netInvested = totalNetInvested,
         dayChangeValue = totalDayChange,
         dayChangePercent = totalDayChangePct,
@@ -122,7 +144,9 @@ internal fun buildPortfolioSummary(
         bonusUnits = totalBonusUnits,
         holdings = holdings.sortedByDescending { it.currentValue },
         categoryAllocation = buildAllocation(holdings, totalCurrent) { it.category },
-        amcAllocation = buildAllocation(holdings, totalCurrent) { it.amc }
+        amcAllocation = buildAllocation(holdings, totalCurrent) { it.amc },
+        totalReturnAmount = totalReturnAmount,
+        totalReturnPercent = totalReturnPercent
     )
 }
 
