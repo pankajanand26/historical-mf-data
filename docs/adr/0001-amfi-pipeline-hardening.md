@@ -1,0 +1,131 @@
+# ADR 0001: AMFI data pipeline hardening
+
+* Status: accepted (branch `fix/amfi-data-pipeline`)
+* Date: 2026-12-27
+* Issues: #29 (late-publishing funds missed), #34 (positional parser and
+  schema bugs), #39 (fail-closed fetching)
+
+## Context
+
+The original pipeline was a pair of scripts with no tests and several
+long-standing failure modes:
+
+* `amfi_fetch.py` had no timeouts, no retries, no response validation
+  beyond a lowercase `"<html>"` substring check, wrote non-atomically, and
+  skipped any date whose CSV already existed — so funds that publish NAVs
+  days late (a regular AMFI occurrence) were **permanently missing** from
+  those dates (#29, #39).
+* `amfi_data_process.py` parsed CSVs **positionally**. When AMFI
+  introduced the `Plan`/`Option` columns (2026-08-19) the parser silently
+  misread every subsequent file (#34).
+* `db_util.py` created a `nav_data` foreign key referencing a nonexistent
+  `schemes` table, used `INSERT OR REPLACE` (which breaks FK semantics),
+  and created redundant indexes.
+* The Android app independently classifies plan/option from scheme names;
+  nothing kept the database's fund names consistent with that classifier.
+
+## Decisions
+
+1. **One shared, name-based parser** (`amfi.amfi_csv`). Headers are mapped
+   by column name (case-insensitive) for the three observed layouts
+   (legacy 8-column; `Scheme Name;Plan;Option`; `NAV Name;Plan;Option`),
+   never by position. Rows are strictly validated: numeric scheme codes,
+   non-empty names, locale-independent `dd-Mmm-yyyy` dates via a fixed
+   English month table, and NAV tokens that are finite and positive
+   (comma-thousands rescued only for unambiguous grouping). Invalid NAVs
+   are retained as rows with `nav=None` so late corrections can upgrade
+   them. Unknown/missing/duplicate/ambiguous headers are hard errors.
+
+2. **Schema-aware merge with the prefer-incoming policy (user decision
+   B).** Refreshing an existing day folds both documents by
+   `(scheme_code, date)` and lets the incoming snapshot win field-wise —
+   including name, plan, option, and ISINs — because the latest valid AMFI
+   publication is authoritative. Category/AMC are deliberately excluded
+   from the change decision: they are raw heading *context* around a row,
+   never stored in `funds.db`, and the incompatible rewrite preserves the
+   existing heading lines — comparing them would make a second identical
+   merge report phantom "category-only" replacements and break the
+   idempotency contract. Heading context is still used for emission (raw
+   heading lines for appended runs/additions). An incoming invalid NAV
+   never overwrites a valid stored value; keys absent from the incoming
+   document are retained; blank incoming fields fall back to the existing
+   values; ISIN placeholders are cleaned independently per column and
+   never cross-copied. Semantic equality ignores formatting-only
+   differences, so a second merge of identical data returns `None` and
+   writes nothing (idempotent).
+
+3. **Field-wise synthesized winners.** Changed keys are serialized from
+   the merged field values under the target layout — never by passing
+   through the incoming raw line. When the existing file is legacy and the
+   incoming file carries `Plan`/`Option` (or vice versa), the whole file
+   is rewritten under the richer layout, with the legacy side's raw name
+   preserved verbatim and blank plan/option filled from a canonical
+   classification of that name. Retained legacy rows keep their raw names
+   (display composition is ingestion-only) and blank plan/option.
+   Both-legacy merges keep the existing layout authoritative, including
+   the presence of the `Repurchase Price`/`Sale Price` pair.
+
+4. **Display composition at ingestion, with Android classifier parity.**
+   `compose_scheme_display_name` mirrors the Android `AmfiCsvParser`
+   plan/option classification exactly (verified in the unit tests against
+   real rows), so `scheme_data.scheme_name` matches what the app derives.
+   Raw CSVs are never composed. Unresolvable plan conflicts (a Regular
+   target for a name that still says Direct) never delete fund-name text.
+
+5. **Clean, constrained, atomic DB rebuild.** The rebuild parses every CSV
+   (any parse error — including a blank scheme name, which the parser
+   fails closed on — aborts and preserves the previous `funds.db`),
+   upserts with `INSERT … ON CONFLICT DO UPDATE` (never `INSERT OR
+   REPLACE`) in parent-first order with chunked `executemany`, builds into
+   a temp file beside the output, validates it with `amfi.validate_db`,
+   and only then `os.replace`s it into place. The corrected schema points
+   `nav_data`'s foreign key at `scheme_data`, constrains `nav > 0`, and
+   creates only the two ISIN lookup indexes. Because the parser already
+   fails closed on blank names, the ingestion layer's blank-name guard
+   (skipping blank-name records for not-yet-named codes, with bounded
+   warnings and a total count) is a defensive backstop for
+   programmatically-constructed records, not a path real CSVs can reach.
+
+6. **Fail-closed fetching.** Timeouts `(10, 30)`, bounded retries on
+   connect/read/429/5xx with backoff and `Retry-After`, strict
+   status/date/NAV validation, and atomic writes. An existing file that
+   no longer parses (or holds the wrong date) fails the day *before* any
+   network request.
+
+7. **Rolling refresh + one-shot full backfill.** The default daily run
+   refreshes a 10-day window and catches up every missing date after the
+   newest stored CSV, which recovers late publishers (issue #29). A full
+   backfill (`--start-date 2006-04-01 --refresh-existing`) is an explicit,
+   occasional operation. `--refresh-days 0` is pure catch-up.
+
+8. **Test-release workflow first.** The new
+   `amfi-pipeline-test-release.yml` (manual `workflow_dispatch` only)
+   exercises the whole pipeline and publishes a `pipeline-test-*`
+   prerelease; the production `amfi-data-update.yml` stays byte-identical
+   on this branch and will be switched over after review. Release assets
+   are gated below a 1.9 GB decimal safety threshold (hard limit 2 GiB).
+
+## Rejected alternatives
+
+* **Positional parser with per-layout index tables** — the direct cause of
+  issue #34; column names are stable across layouts, positions are not.
+* **`INSERT OR REPLACE` upserts** — deletes and re-inserts rows, breaking
+  foreign-key semantics and any future triggers; replaced by explicit
+  `ON CONFLICT DO UPDATE` with per-column guards.
+* **Valid→valid retain-existing merge (policy A)** — rejected by the
+  maintainer's decision B: the latest valid AMFI snapshot must win, even
+  over stored valid values, so corrections propagate.
+* **Non-atomic in-place DB rebuild** — a crash mid-rebuild would destroy
+  the only copy; replaced by the validated temp-file + `os.replace` flow.
+* **Composing display names into the raw CSVs** — the corpus must stay a
+  faithful mirror of what AMFI published; composition is a DB-ingestion
+  concern only.
+
+## Follow-ups
+
+* Update the production `amfi-data-update.yml` to the new scripts after
+  the test pipeline is reviewed (out of scope for this branch).
+* Android assets/app changes are out of scope for this branch; the
+  classifier parity is mirrored, not moved.
+* The full-history backfill run itself is executed by the orchestrator
+  after review, not by this change.

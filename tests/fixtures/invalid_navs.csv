@@ -1,0 +1,20 @@
+Scheme Code;Scheme Name;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;Net Asset Value;Repurchase Price;Sale Price;Date
+
+Open Ended Schemes ( Equity Scheme - Multi Cap Fund )
+
+
+Test Mutual Fund
+900001;Test Scheme N.A.;INF001AAA001;;N.A.;;;17-Aug-2026
+900002;Test Scheme Dash;INF001AAA002;;-;;;17-Aug-2026
+900003;Test Scheme NA;INF001AAA003;;NA;;;17-Aug-2026
+900004;Test Scheme HashNA;INF001AAA004;;#N/A;;;17-Aug-2026
+900005;Test Scheme Div0;INF001AAA005;;#DIV/0!;;;17-Aug-2026
+900006;Test Scheme BC;INF001AAA006;;B.C.;;;17-Aug-2026
+900007;Test Scheme Zero;INF001AAA007;;0;;;17-Aug-2026
+900008;Test Scheme Negative;INF001AAA008;;-1;;;17-Aug-2026
+900009;Test Scheme NaN;INF001AAA009;;NaN;;;17-Aug-2026
+900010;Test Scheme Inf;INF001AAA010;;inf;;;17-Aug-2026
+900011;Test Scheme Empty;INF001AAA011;;;;;17-Aug-2026
+900012;Test Scheme Comma;INF001AAA012;;1,000.0000;;;17-Aug-2026
+900013;Test Scheme Bad Comma;INF001AAA013;;12,34.5;;;17-Aug-2026
+900014;Test Scheme Valid;INF001AAA014;;55.1234;;;17-Aug-2026
