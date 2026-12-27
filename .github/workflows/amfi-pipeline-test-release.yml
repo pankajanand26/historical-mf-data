@@ -1,26 +1,18 @@
 name: amfi-pipeline-test-release
 
 on:
-  # Pushes to the feature branch trigger the test pipeline so a test
-  # release can be produced before merge (GitHub only allows
-  # workflow_dispatch for workflows that exist on the default branch).
-  # Pushes made by GITHUB_TOKEN (the auto-commit steps below) do NOT
+  # Pushes to the feature branch trigger the pipeline ONLY when the commit
+  # message contains [test-release] (see the job-level `if` below): the
+  # full snapshot history load is run locally via
+  # scripts/snapshot_history.py and pushed, so ordinary code/data pushes
+  # must not re-run an expensive pipeline. Manual workflow_dispatch always
+  # runs (dispatchable once the workflow is on the default branch).
+  # Pushes made by GITHUB_TOKEN (the auto-commit step below) do NOT
   # re-trigger workflow runs, so there is no loop.
   push:
     branches:
       - fix/amfi-data-pipeline
   workflow_dispatch:
-    inputs:
-      start_date:
-        description: "First date to fetch (ISO); full history backfill start"
-        required: false
-        default: "2006-04-01"
-        type: string
-      end_date:
-        description: "Last date to fetch (ISO); blank = yesterday IST"
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: write
@@ -31,6 +23,7 @@ concurrency:
 
 jobs:
   pipeline:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test-release]')
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
@@ -61,34 +54,7 @@ jobs:
           python -m amfi.amfi_fetch --help
           python -m amfi.validate_db --help
 
-      - name: Validate dispatch inputs and compute end date
-        env:
-          INPUT_START_DATE: ${{ inputs.start_date }}
-          INPUT_END_DATE: ${{ inputs.end_date }}
-        run: |
-          set -euo pipefail
-          # push events carry no dispatch inputs: default to a full backfill
-          START="${INPUT_START_DATE:-2006-04-01}"
-          END="$INPUT_END_DATE"
-          [[ "$START" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "invalid start_date '$START'" >&2; exit 1; }
-          if [ -z "$END" ]; then
-            END=$(python -c "from amfi.dates import default_publication_date; print(default_publication_date().isoformat())")
-          else
-            [[ "$END" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "invalid end_date '$END'" >&2; exit 1; }
-          fi
-          echo "START_DATE=$START" >> "$GITHUB_ENV"
-          echo "END_DATE=$END" >> "$GITHUB_ENV"
-
-      - name: Full history refresh (backfill, prefer-incoming merge)
-        run: python -m amfi.amfi_fetch --data-dir data --start-date "$START_DATE" --end-date "$END_DATE" --refresh-existing
-
-      - name: Commit full-load data
-        uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          commit_message: "chore: full AMFI history refresh (pipeline test release)"
-          file_pattern: "data/*"
-
-      - name: Incremental rolling refresh (10-day window)
+      - name: Incremental rolling refresh (10-day window, prefer-incoming merge)
         run: python -m amfi.amfi_fetch --data-dir data
 
       - name: Commit rolling refresh data
@@ -129,4 +95,4 @@ jobs:
           SHA="$(git rev-parse HEAD)"
           gh release create "$TAG" funds.db.tar.gz --target "$SHA" --prerelease \
             --title "Pipeline test release $TAG" \
-            --notes "Test release from branch ${GITHUB_REF_NAME} (commit ${SHA}): full 2006+ refresh + 10-day rolling refresh, test asset. Not a production release."
+            --notes "Test release from branch ${GITHUB_REF_NAME} (commit ${SHA}): full snapshot history data (loaded locally via scripts/snapshot_history.py) + 10-day rolling refresh, test asset. Not a production release."

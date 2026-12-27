@@ -633,6 +633,248 @@ class TestBuildSession(unittest.TestCase):
             session.close()
 
 
+class TestSnapshotMode(FetchTestBase):
+    """--snapshot-existing: validated AMFI response bytes replace the day file."""
+
+    def test_snapshot_replaces_unparseable_existing_file(self):
+        # merge mode would fail this day; snapshot mode never parses the
+        # existing file and simply replaces it with the validated response
+        day = date(2026, 12, 21)
+        original = b"junk;junk;junk\n"
+        path = self.put(day, original)
+        body = nav_body(token(day))
+        server = StubAmfiServer({url_path(token(day)): (200, body)})
+        self.addCleanup(server.close)
+        with patch.object(fetch_mod, "BASE_URL", server.base):
+            report = fetch_range(day, day, data_dir=self.data,
+                                 snapshot_existing=True, sleep_fn=no_sleep)
+        self.assertEqual(report.updated, [day])
+        self.assertEqual(report.failed, [])
+        self.assertEqual(path.read_bytes(), body)
+
+    def test_snapshot_replaces_wrong_date_existing_file(self):
+        day = date(2026, 12, 21)
+        original = nav_body("20-Dec-2026")  # wrong-date content
+        path = self.put(day, original)
+        body = nav_body(token(day))
+        server = StubAmfiServer({url_path(token(day)): (200, body)})
+        self.addCleanup(server.close)
+        with patch.object(fetch_mod, "BASE_URL", server.base):
+            report = fetch_range(day, day, data_dir=self.data,
+                                 snapshot_existing=True, sleep_fn=no_sleep)
+        self.assertEqual(report.updated, [day])
+        self.assertEqual(path.read_bytes(), body)
+
+    def test_snapshot_non_200_leaves_existing_untouched(self):
+        day = date(2026, 12, 21)
+        original = nav_body(token(day), nav="10.0")
+        path = self.put(day, original)
+        server = StubAmfiServer({url_path(token(day)): (404, b"nope")})
+        self.addCleanup(server.close)
+        with patch.object(fetch_mod, "BASE_URL", server.base):
+            report = fetch_range(day, day, data_dir=self.data,
+                                 snapshot_existing=True, sleep_fn=no_sleep)
+        self.assertEqual(report.failed, [day])
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_snapshot_invalid_response_leaves_existing_untouched(self):
+        day = date(2026, 12, 21)
+        original = nav_body(token(day), nav="10.0")
+        path = self.put(day, original)
+        body = nav_body("20-Dec-2026")  # wrong date inside the response
+        server = StubAmfiServer({url_path(token(day)): (200, body)})
+        self.addCleanup(server.close)
+        with patch.object(fetch_mod, "BASE_URL", server.base):
+            report = fetch_range(day, day, data_dir=self.data,
+                                 snapshot_existing=True, sleep_fn=no_sleep)
+        self.assertEqual(report.failed, [day])
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_snapshot_byte_equal_no_write(self):
+        day = date(2026, 12, 21)
+        body = nav_body(token(day))
+        path = self.put(day, body)
+        mtime = path.stat().st_mtime_ns
+        server = StubAmfiServer({url_path(token(day)): (200, body)})
+        self.addCleanup(server.close)
+        with patch.object(fetch_mod, "BASE_URL", server.base):
+            report = fetch_range(day, day, data_dir=self.data,
+                                 snapshot_existing=True, sleep_fn=no_sleep)
+        self.assertEqual(report.unchanged, [day])
+        self.assertEqual(path.read_bytes(), body)
+        self.assertEqual(path.stat().st_mtime_ns, mtime)
+
+    def test_snapshot_missing_day_written_with_exact_bytes(self):
+        day = date(2026, 12, 21)
+        body = nav_body(token(day))
+        server = StubAmfiServer({url_path(token(day)): (200, body)})
+        self.addCleanup(server.close)
+        with patch.object(fetch_mod, "BASE_URL", server.base):
+            report = fetch_range(day, day, data_dir=self.data,
+                                 snapshot_existing=True, sleep_fn=no_sleep)
+        self.assertEqual(report.written, [day])
+        self.assertEqual((self.data / "2026" / "12" / "21.csv").read_bytes(), body)
+
+    def test_snapshot_explicit_range_processes_existing_dates(self):
+        start, mid, end = (date(2026, 12, 20), date(2026, 12, 21),
+                           date(2026, 12, 22))
+        self.put(mid, b"old garbage\n")
+        routes = {url_path(token(d)): (200, nav_body(token(d)))
+                  for d in (start, mid, end)}
+        server = StubAmfiServer(routes)
+        self.addCleanup(server.close)
+        with patch.object(fetch_mod, "BASE_URL", server.base):
+            report = fetch_range(start, end, data_dir=self.data,
+                                 snapshot_existing=True, sleep_fn=no_sleep)
+        self.assertEqual(report.written, [start, end])
+        self.assertEqual(report.updated, [mid])
+        self.assertEqual(report.skipped, [])
+        self.assertEqual(report.failed, [])
+
+    def test_snapshot_rolling_window_replaces_existing_in_window(self):
+        end = date(2026, 12, 22)
+        d20, d21, d22 = date(2026, 12, 20), date(2026, 12, 21), date(2026, 12, 22)
+        self.put(d21, nav_body(token(d21), nav="10.0"))
+        self.put(date(2026, 12, 10), nav_body(token(date(2026, 12, 10))))
+        routes = {
+            url_path(token(d20)): (200, nav_body(token(d20))),
+            url_path(token(d21)): (200, nav_body(token(d21), nav="11.0")),
+            url_path(token(d22)): (200, nav_body(token(d22))),
+        }
+        server = StubAmfiServer(routes)
+        self.addCleanup(server.close)
+        with patch.object(fetch_mod, "BASE_URL", server.base):
+            report = fetch_range(None, end, data_dir=self.data,
+                                 snapshot_existing=True, refresh_days=3,
+                                 sleep_fn=no_sleep)
+        self.assertEqual(report.written, [d20, d22])
+        self.assertEqual(report.updated, [d21])  # replaced, not merged
+        self.assertEqual(
+            (self.data / "2026" / "12" / "21.csv").read_bytes(),
+            nav_body(token(d21), nav="11.0"))
+        # outside-window existing day untouched and never requested
+        self.assertEqual(server.request_count(
+            url_path(token(date(2026, 12, 10)))), 0)
+
+    def test_snapshot_and_refresh_existing_mutually_exclusive_cli(self):
+        with self.assertRaises(SystemExit) as ctx:
+            main(["--data-dir", str(self.data), "--start-date", "2026-12-21",
+                  "--snapshot-existing", "--refresh-existing"])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_snapshot_and_refresh_existing_mutually_exclusive_fetch_range(self):
+        day = date(2026, 12, 21)
+        with self.assertRaises(ValueError):
+            fetch_range(day, day, data_dir=self.data, snapshot_existing=True,
+                        refresh_existing=True, sleep_fn=no_sleep)
+
+
+class TestFetchDay(FetchTestBase):
+    def test_fetch_day_skips_existing_without_refresh(self):
+        day = date(2026, 12, 21)
+        self.put(day, nav_body(token(day)))
+        requested = []
+
+        class FakeSession:
+            def get(self, url, timeout=None, **kwargs):
+                requested.append(url)
+                raise AssertionError("no request expected")
+
+            def close(self):
+                pass
+
+        from amfi.amfi_fetch import fetch_day
+        outcome = fetch_day(day, data_dir=self.data, session=FakeSession())
+        self.assertEqual(outcome.status, "skipped")
+        self.assertEqual(requested, [])
+
+    def test_fetch_day_snapshot_replaces_and_reports_updated(self):
+        from amfi.amfi_fetch import fetch_day
+        day = date(2026, 12, 21)
+        path = self.put(day, b"old\n")
+        body = nav_body(token(day))
+        server = StubAmfiServer({url_path(token(day)): (200, body)})
+        self.addCleanup(server.close)
+        with patch.object(fetch_mod, "BASE_URL", server.base):
+            outcome = fetch_day(day, data_dir=self.data, snapshot_existing=True,
+                                session=build_session())
+        self.assertEqual(outcome.status, "updated")
+        self.assertIsNone(outcome.error)
+        self.assertEqual(path.read_bytes(), body)
+
+    def test_fetch_day_closes_owned_session_but_not_injected(self):
+        from amfi.amfi_fetch import fetch_day
+        day = date(2026, 12, 21)
+        next_day = day + timedelta(days=1)
+        body = nav_body(token(day))
+        next_body = nav_body(token(next_day))
+        server = StubAmfiServer({
+            url_path(token(day)): (200, body),
+            url_path(token(next_day)): (200, next_body),
+        })
+        self.addCleanup(server.close)
+        real_build = fetch_mod.build_session
+        closed = {"owned": 0, "injected": False}
+
+        class TrackingSession(real_build().__class__):
+            pass
+
+        def build_tracked():
+            session = real_build()
+            original_close = session.close
+
+            def close():
+                closed["owned"] += 1
+                original_close()
+
+            session.close = close
+            return session
+
+        with patch.object(fetch_mod, "BASE_URL", server.base), \
+                patch.object(fetch_mod, "build_session", build_tracked):
+            outcome = fetch_day(day, data_dir=self.data, snapshot_existing=True)
+        self.assertEqual(outcome.status, "written")
+        self.assertEqual(closed["owned"], 1)  # created session is closed
+
+        injected = real_build()
+        injected_close = injected.close
+        injected.close = lambda: closed.__setitem__("injected", True) or injected_close()
+        with patch.object(fetch_mod, "BASE_URL", server.base):
+            outcome = fetch_day(next_day, data_dir=self.data,
+                                snapshot_existing=True, session=injected)
+        self.assertEqual(outcome.status, "written")
+        self.assertEqual((self.data / "2026" / "12" / "22.csv").read_bytes(),
+                         next_body)
+        self.assertFalse(closed["injected"])  # injected session not closed
+        injected.close = injected_close
+        injected.close()
+
+    def test_fetch_day_pacer_called_only_when_request_attempted(self):
+        from amfi.amfi_fetch import fetch_day
+        day = date(2026, 12, 21)
+        self.put(day, b"unparseable existing\n")  # refresh path, no request
+        paced = []
+
+        class FakeSession:
+            def get(self, url, timeout=None, **kwargs):
+                raise requests.exceptions.Timeout("boom")
+
+            def close(self):
+                pass
+
+        outcome = fetch_day(day, data_dir=self.data, refresh_existing=True,
+                            session=FakeSession(),
+                            pacer=lambda: paced.append("paced"))
+        # existing file is invalid -> failed before any request/pacer
+        self.assertEqual(outcome.status, "failed")
+        self.assertEqual(paced, [])
+        outcome = fetch_day(day + timedelta(days=1), data_dir=self.data,
+                            session=FakeSession(),
+                            pacer=lambda: paced.append("paced"))
+        self.assertEqual(outcome.status, "failed")
+        self.assertEqual(paced, ["paced"])
+
+
 class TestDirectExecution(unittest.TestCase):
     def test_direct_script_help(self):
         import subprocess

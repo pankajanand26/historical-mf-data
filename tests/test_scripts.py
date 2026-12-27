@@ -1,15 +1,18 @@
 """Tests for the pipeline scripts and the test-release workflow contract."""
 
 import importlib.util
+import json
 import os
 import shutil
 import stat
 import subprocess
 import sys
+import threading
 import unittest
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -327,6 +330,215 @@ class TestVerifyDisplayNamesScript(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+class TestSnapshotHistoryScript(unittest.TestCase):
+    """Checkpointed concurrent full-load script (patched fetch_day, no network)."""
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data = Path(self.tmp.name) / "data"
+        self.state = Path(self.tmp.name) / "state.json"
+        self.module = load_script("snapshot_history")
+        from amfi.amfi_fetch import FetchOutcome, csv_path
+        self.FetchOutcome = FetchOutcome
+        self.csv_path = csv_path
+
+    def install_fake(self, fail_dates=(), write_bytes=b"snapshot bytes\n"):
+        """Patch module.fetch_day with a recorder that writes files."""
+        module = self.module
+        calls = []
+        seen = set()
+        lock = threading.Lock()
+
+        def fake_fetch_day(day, *, data_dir, snapshot_existing=False,
+                           refresh_existing=False, session=None, pacer=None,
+                           action=None):
+            with lock:
+                calls.append(day)
+                first = day not in seen
+                seen.add(day)
+            self.assertTrue(snapshot_existing)
+            if day.isoformat() in fail_dates:
+                return self.FetchOutcome("failed", error=f"HTTP 404")
+            path = self.csv_path(Path(data_dir), day)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(write_bytes)
+            exists_now = True  # we just wrote it
+            status = "updated" if path.exists() else "written"
+            return self.FetchOutcome(status)
+
+        patcher = patch.object(module, "fetch_day", fake_fetch_day)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return calls
+
+    def run_main(self, *extra):
+        argv = ["--data-dir", str(self.data), "--state-file", str(self.state),
+                "--workers", "2", "--delay", "0",
+                "--start-date", "2026-12-01", "--end-date", "2026-12-10"] \
+            + list(extra)
+        return self.module.main(argv)
+
+    def test_full_run_completes_writes_files_and_state(self):
+        calls = self.install_fake()
+        rc = self.run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 10)  # 2026-12-01..10 inclusive
+        state = json.loads(self.state.read_text())
+        self.assertEqual(state["start_date"], "2026-12-01")
+        self.assertEqual(state["end_date"], "2026-12-10")
+        self.assertEqual(len(state["completed"]), 10)
+        self.assertEqual(state["failed"], {})
+        for day in range(1, 11):
+            self.assertTrue(
+                (self.data / "2026" / "12" / f"{day:02d}.csv").exists())
+
+    def test_resume_skips_completed_dates(self):
+        # pre-seed a checkpoint: 4 dates already done
+        self.state.write_text(json.dumps({
+            "start_date": "2026-12-01", "end_date": "2026-12-10",
+            "completed": ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"],
+            "failed": {},
+        }))
+        calls = self.install_fake()
+        rc = self.run_main()
+        self.assertEqual(rc, 0)
+        called = {d.isoformat() for d in calls}
+        self.assertEqual(len(calls), 6)  # only the 6 pending dates
+        for day in range(1, 5):
+            self.assertNotIn(f"2026-12-{day:02d}", called)
+        state = json.loads(self.state.read_text())
+        self.assertEqual(len(state["completed"]), 10)
+
+    def test_failures_recorded_exit_one_then_retried(self):
+        calls = self.install_fake(fail_dates={"2026-12-06", "2026-12-07"})
+        rc = self.run_main()
+        self.assertEqual(rc, 1)
+        state = json.loads(self.state.read_text())
+        self.assertEqual(sorted(state["failed"]),
+                         ["2026-12-06", "2026-12-07"])
+        self.assertEqual(len(state["completed"]), 8)
+        # rerun with the same state file: only the failed dates are retried
+        calls2 = self.install_fake()
+        rc2 = self.run_main()
+        self.assertEqual(rc2, 0)
+        self.assertEqual({d.isoformat() for d in calls2},
+                         {"2026-12-06", "2026-12-07"})
+        state2 = json.loads(self.state.read_text())
+        self.assertEqual(state2["failed"], {})
+        self.assertEqual(len(state2["completed"]), 10)
+
+    def test_concurrent_workers_process_every_date_exactly_once(self):
+        calls = self.install_fake()
+        rc = self.run_main("--workers", "4")
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 10)
+        self.assertEqual(len({d.isoformat() for d in calls}), 10)
+
+    def test_state_written_atomically_no_temp_leftovers(self):
+        self.install_fake()
+        self.run_main()
+        leftovers = list(self.state.parent.glob("state.json.tmp-*"))
+        self.assertEqual(leftovers, [])
+        # valid JSON with the documented shape
+        state = json.loads(self.state.read_text())
+        self.assertIn("completed", state)
+        self.assertIn("failed", state)
+
+    def test_limit_processes_only_first_n_dates(self):
+        calls = self.install_fake()
+        rc = self.run_main("--limit", "3")
+        self.assertEqual(rc, 0)
+        self.assertEqual([d.isoformat() for d in sorted(calls)],
+                         ["2026-12-01", "2026-12-02", "2026-12-03"])
+
+    def test_single_day_range_inclusive(self):
+        calls = self.install_fake()
+        rc = self.module.main(["--data-dir", str(self.data),
+                               "--state-file", str(self.state),
+                               "--start-date", "2026-12-21",
+                               "--end-date", "2026-12-21",
+                               "--workers", "1", "--delay", "0"])
+        self.assertEqual(rc, 0)
+        self.assertEqual([d.isoformat() for d in calls], ["2026-12-21"])
+
+    def test_interrupt_exits_one_state_saved_and_resumable(self):
+        module = self.module
+        calls = []
+        lock = threading.Lock()
+
+        def interrupting_fetch_day(day, *, data_dir, snapshot_existing=False,
+                                   refresh_existing=False, session=None,
+                                   pacer=None, action=None):
+            with lock:
+                calls.append(day)
+            if day.isoformat() == "2026-12-06":
+                raise KeyboardInterrupt("simulated interrupt")
+            path = self.csv_path(Path(data_dir), day)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"snapshot bytes\n")
+            return self.FetchOutcome("updated")
+
+        patcher = patch.object(module, "fetch_day", interrupting_fetch_day)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # workers=1 -> batch size 5: batch 1 (12-01..05) completes and is
+        # checkpointed; the interrupt fires inside batch 2
+        rc = self.run_main("--workers", "1")
+        self.assertEqual(rc, 1)  # interrupted, even with zero failed dates
+        state = json.loads(self.state.read_text())
+        self.assertEqual(state["completed"],
+                         ["2026-12-01", "2026-12-02", "2026-12-03",
+                          "2026-12-04", "2026-12-05"])
+        self.assertEqual(state["failed"], {})
+        # resume with a succeeding fake: only the remaining dates run
+        calls2 = self.install_fake()
+        rc2 = self.run_main("--workers", "1")
+        self.assertEqual(rc2, 0)
+        self.assertEqual({d.isoformat() for d in calls2},
+                         {"2026-12-06", "2026-12-07", "2026-12-08",
+                          "2026-12-09", "2026-12-10"})
+        state2 = json.loads(self.state.read_text())
+        self.assertEqual(len(state2["completed"]), 10)
+        self.assertEqual(state2["failed"], {})
+
+    def test_cli_validation_exits_two(self):
+        cases = [
+            ["--start-date", "21-Dec-2026"],
+            ["--end-date", "not-a-date"],
+            ["--start-date", "2026-12-10", "--end-date", "2026-12-01"],
+            ["--workers", "0"],
+            ["--workers", "-3"],
+            ["--delay", "-0.5"],
+            ["--limit", "0"],
+        ]
+        for extra in cases:
+            with self.subTest(extra=extra):
+                with self.assertRaises(SystemExit) as ctx:
+                    self.run_main(*extra)
+                self.assertEqual(ctx.exception.code, 2)
+
+    def test_help_without_pythonpath_from_any_cwd(self):
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        env["PATH"] = os.environ.get("PATH", "/usr/bin")
+        for cwd in (str(REPO_ROOT), os.path.expanduser("~")):
+            with self.subTest(cwd=cwd):
+                result = subprocess.run(
+                    [sys.executable,
+                     str(REPO_ROOT / "scripts" / "snapshot_history.py"),
+                     "--help"],
+                    capture_output=True, text=True, env=env, cwd=cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--state-file", result.stdout)
+
+    def test_default_dates_documented_in_help(self):
+        result = run_script(["snapshot_history", "--help"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("2006-04-01", result.stdout)
+        self.assertIn("4", result.stdout)
+        self.assertIn("0.25", result.stdout)
+
+
 class TestTestReleaseWorkflowContract(unittest.TestCase):
     """Stdlib-only text contract checks for the new branch-only workflow."""
 
@@ -337,10 +549,6 @@ class TestTestReleaseWorkflowContract(unittest.TestCase):
     def test_push_trigger_only_for_feature_branch_plus_dispatch(self):
         import re
         self.assertIn("workflow_dispatch", self.text)
-        # manual dispatch inputs retained for later use once the workflow
-        # is on the default branch
-        self.assertIn("start_date", self.text)
-        self.assertIn("end_date", self.text)
         self.assertNotIn("pull_request", self.text)
         self.assertNotIn("schedule:", self.text)
         # push trigger exists and is restricted to this branch only
@@ -352,35 +560,49 @@ class TestTestReleaseWorkflowContract(unittest.TestCase):
         branches = re.findall(r"-\s*(\S+)", push_block)
         self.assertEqual(branches, ["fix/amfi-data-pipeline"])
 
-    def test_push_event_defaults_start_date(self):
-        # push events carry no dispatch inputs: the validation step must
-        # default the start date so the full backfill still runs
-        self.assertIn("${INPUT_START_DATE:-2006-04-01}", self.text)
+    def test_job_guard_requires_test_release_marker_or_dispatch(self):
+        # push runs are gated on the [test-release] commit marker so that
+        # ordinary code/data pushes (including the locally-run full
+        # snapshot load) do not re-run the pipeline; manual dispatch
+        # always runs
+        self.assertIn(
+            "if: github.event_name == 'workflow_dispatch' "
+            "|| contains(github.event.head_commit.message, '[test-release]')",
+            self.text)
+
+    def test_no_dispatch_inputs_or_interpolation(self):
+        # the workflow takes no dispatch inputs (the full snapshot load is
+        # run locally and pushed), so no inputs and no raw interpolation
+        self.assertNotIn("${{ inputs.", self.text)
+        on_block = self.text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertNotIn("inputs:", on_block)
 
     def test_job_env_pythonpath_and_safety_bytes(self):
         self.assertIn("PYTHONPATH: ${{ github.workspace }}/src", self.text)
         self.assertIn('RELEASE_SIZE_SAFETY_BYTES: "1900000000"', self.text)
 
-    def test_unit_tests_run_before_full_refresh(self):
+    def test_unit_tests_run_before_rolling_refresh(self):
         tests_idx = self.text.index("python -m unittest discover -s tests")
-        refresh_idx = self.text.index("--refresh-existing")
+        refresh_idx = self.text.index("python -m amfi.amfi_fetch --data-dir data")
         self.assertLess(tests_idx, refresh_idx)
 
-    def test_full_refresh_uses_start_date_and_refresh_existing(self):
-        self.assertIn("--start-date", self.text)
-        self.assertIn("--refresh-existing", self.text)
+    def test_no_full_refresh_flags_in_workflow(self):
+        # the full historical load is performed locally via
+        # scripts/snapshot_history.py and pushed; CI must not re-run it
+        for flag in ("--start-date", "--refresh-existing", "--snapshot-existing"):
+            self.assertNotIn(flag, self.text, flag)
 
     def test_rolling_refresh_step_has_no_start_date(self):
         rolling = [line for line in self.text.splitlines()
-                   if "amfi_fetch --data-dir data" in line
-                   and "--start-date" not in line]
-        self.assertTrue(rolling, "rolling refresh step must not pass --start-date")
+                   if "amfi_fetch --data-dir data" in line]
+        self.assertEqual(len(rolling), 1)
+        self.assertNotIn("--start-date", rolling[0])
 
     def test_build_and_validate_steps(self):
-        self.assertIn("python -m amfi.amfi_data_process --data-dir data --output funds.db",
-                      self.text)
-        self.assertIn("python -m amfi.validate_db --db funds.db\n", self.text
-                      or "python -m amfi.validate_db --db funds.db", self.text)
+        self.assertIn(
+            "python -m amfi.amfi_data_process --data-dir data --output funds.db",
+            self.text)
+        self.assertIn("python -m amfi.validate_db --db funds.db", self.text)
         self.assertIn("--full", self.text)
 
     def test_canary_step_is_advisory_with_flags(self):
@@ -399,22 +621,8 @@ class TestTestReleaseWorkflowContract(unittest.TestCase):
         self.assertIn("--prerelease", self.text)
         self.assertIn("pipeline-test-", self.text)
         self.assertNotIn("gh release create v0.", self.text)
-
-    def test_no_direct_inputs_interpolation_in_run_blocks(self):
-        # workflow inputs must never be interpolated directly inside run
-        # script text (shell injection); they are passed through step env:
-        import re
-        for line in self.text.splitlines():
-            if "${{ inputs." in line:
-                # only allowed as a step-level env variable mapping
-                self.assertRegex(
-                    line, r"^\s+[A-Z_]+: \$\{\{ inputs\.[a-z_]+ \}\}\s*$",
-                    f"raw inputs interpolation outside env mapping: {line!r}")
-        self.assertIn("INPUT_START_DATE: ${{ inputs.start_date }}", self.text)
-        self.assertIn("INPUT_END_DATE: ${{ inputs.end_date }}", self.text)
-        # env indirection with a push-event default for the start date
-        self.assertIn('"${INPUT_START_DATE:-2006-04-01}"', self.text)
-        self.assertIn('"$INPUT_END_DATE"', self.text)
+        # release notes describe the full snapshot data + rolling refresh
+        self.assertIn("full snapshot", self.text)
 
     def test_checkout_and_python_setup(self):
         self.assertIn("actions/checkout@v4", self.text)
@@ -423,7 +631,10 @@ class TestTestReleaseWorkflowContract(unittest.TestCase):
         self.assertIn('"3.13"', self.text)
 
     def test_commits_data_changes(self):
-        self.assertEqual(self.text.count("stefanzweifel/git-auto-commit-action@v5"), 2)
+        # only the rolling refresh commits (the full-load data is pushed
+        # together with the [test-release] trigger commit)
+        self.assertEqual(
+            self.text.count("stefanzweifel/git-auto-commit-action@v5"), 1)
         self.assertIn('file_pattern: "data/*"', self.text)
 
     def test_timeout_and_permissions(self):
@@ -445,9 +656,11 @@ class TestDependencyContract(unittest.TestCase):
                 if stripped.startswith("import ") or \
                         (stripped.startswith("from ") and " import " in stripped):
                     root = stripped.split()[1].split(".")[0]
-                    allowed = {"amfi", "argparse", "datetime", "os", "pathlib",
-                               "sqlite3", "sys", "urllib", "dataclasses",
-                               "typing", "tempfile", "unittest", "__future__"}
+                    allowed = {"amfi", "argparse", "concurrent", "datetime",
+                               "dataclasses", "json", "os", "pathlib",
+                               "sqlite3", "sys", "threading", "time",
+                               "typing", "tempfile", "unittest", "urllib",
+                               "uuid", "__future__"}
                     self.assertIn(root, allowed, f"{script.name}: {stripped}")
 
 

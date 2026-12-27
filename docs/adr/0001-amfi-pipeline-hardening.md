@@ -92,24 +92,38 @@ long-standing failure modes:
    no longer parses (or holds the wrong date) fails the day *before* any
    network request.
 
-7. **Rolling refresh + one-shot full backfill.** The default daily run
-   refreshes a 10-day window and catches up every missing date after the
-   newest stored CSV, which recovers late publishers (issue #29). A full
-   backfill (`--start-date 2006-04-01 --refresh-existing`) is an explicit,
-   occasional operation. `--refresh-days 0` is pure catch-up.
+7. **Rolling refresh daily; one-time full load by snapshot replace.** The
+   default daily run refreshes a 10-day window and catches up every
+   missing date after the newest stored CSV, merging under the
+   prefer-incoming policy, which recovers late publishers (issue #29);
+   `--refresh-days 0` is pure catch-up. For the one-time *initial* load,
+   the maintainer approved a **full snapshot replace** instead of a
+   merge/rewrite backfill: `scripts/snapshot_history.py` takes each AMFI
+   historical response as-is and writes the validated raw bytes over
+   `data/YYYY/MM/DD.csv` (concurrently, with a resumable JSON checkpoint).
+   Rationale: the merge-based full refresh ran 1.5 hours in CI and only
+   reached half the range, while the corpus is simply AMFI's own
+   responses — merging them against themselves adds cost without value.
+   Failures leave the existing file untouched and are retried on rerun.
+   `amfi.amfi_fetch --snapshot-existing` exposes the same per-date
+   semantics (mutually exclusive with `--refresh-existing`).
 
-8. **Test-release workflow first, push-triggered on the branch.** The new
-   `amfi-pipeline-test-release.yml` runs on every push to
+8. **Test-release workflow first, push-triggered and marker-gated.** The
+   new `amfi-pipeline-test-release.yml` runs on push to
    `fix/amfi-data-pipeline` (a `workflow_dispatch`-only workflow cannot be
    dispatched until it exists on the default branch, and a test release is
-   wanted *before* merge) and additionally exposes manual
-   `workflow_dispatch` inputs for use once it lands on `master`. It
-   exercises the whole pipeline and publishes a `pipeline-test-*`
-   prerelease; pushes made by `GITHUB_TOKEN` (the auto-commit steps) do
-   not re-trigger workflow runs, so the pipeline cannot loop on its own
-   commits. The production `amfi-data-update.yml` stays byte-identical on
-   this branch and will be switched over after review. Release assets are
-   gated below a 1.9 GB decimal safety threshold (hard limit 2 GiB).
+   wanted *before* merge) — but only when the commit message contains
+   `[test-release]` (job-level `if` guard), because the full snapshot
+   load is run locally and pushed, and ordinary code/data pushes must not
+   re-run an expensive pipeline. Manual `workflow_dispatch` always runs
+   once the workflow lands on `master`. The workflow itself performs only
+   the 10-day rolling refresh, DB build/validation, canary, size gate,
+   and `pipeline-test-*` prerelease publication; pushes made by
+   `GITHUB_TOKEN` (the auto-commit step) do not re-trigger workflow runs,
+   so the pipeline cannot loop on its own commits. The production
+   `amfi-data-update.yml` stays byte-identical on this branch and will be
+   switched over after review. Release assets are gated below a 1.9 GB
+   decimal safety threshold (hard limit 2 GiB).
 
 ## Rejected alternatives
 
@@ -126,6 +140,14 @@ long-standing failure modes:
 * **Composing display names into the raw CSVs** — the corpus must stay a
   faithful mirror of what AMFI published; composition is a DB-ingestion
   concern only.
+* **Merge/rewrite-based initial historical load** — tried first
+  (`--start-date … --refresh-existing` over the whole range); a branch
+  test-release run spent 1.5 hours and only reached half the range
+  because every existing file had to be parsed, merged, and (for layout
+  changes) fully rewritten, sequentially. Superseded by the maintainer's
+  snapshot-replace decision for the one-time load; the merge policy
+  remains in force for the daily rolling refresh, where the volumes are
+  small and corrections must propagate.
 
 ## Follow-ups
 
@@ -133,5 +155,6 @@ long-standing failure modes:
   the test pipeline is reviewed (out of scope for this branch).
 * Android assets/app changes are out of scope for this branch; the
   classifier parity is mirrored, not moved.
-* The full-history backfill run itself is executed by the orchestrator
-  after review, not by this change.
+* The one-time full snapshot load itself is executed by the orchestrator
+  (locally, via `scripts/snapshot_history.py`) after review, not by this
+  change.
