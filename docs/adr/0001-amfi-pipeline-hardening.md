@@ -120,10 +120,27 @@ long-standing failure modes:
    the 10-day rolling refresh, DB build/validation, canary, size gate,
    and `pipeline-test-*` prerelease publication; pushes made by
    `GITHUB_TOKEN` (the auto-commit step) do not re-trigger workflow runs,
-   so the pipeline cannot loop on its own commits. The production
-   `amfi-data-update.yml` stays byte-identical on this branch and will be
-   switched over after review. Release assets are gated below a 1.9 GB
-   decimal safety threshold (hard limit 2 GiB).
+   so the pipeline cannot loop on its own commits. Release assets are
+   gated below a 1.9 GB decimal safety threshold (hard limit 2 GiB).
+
+   **Post-merge follow-up (completed):** the production
+   `amfi-data-update.yml` was switched to the new pipeline after PR #47
+   merged. It triggers on push/pull_request to `master`, a Tue–Sat
+   06:00 UTC schedule (11:30 IST — the old 19:00 UTC daily cron ran
+   before AMFI's IST-evening publication), and `workflow_dispatch`
+   with `start_date`/`end_date`/`refresh_existing` inputs. Pull
+   requests run tests + CLI smoke only. Push/schedule runs are
+   fail-closed (a failed fetch stops the job before build/commit/
+   release) and end in the `v0.<date>` release behind the size gate,
+   with the advisory publication canary on scheduled runs; dispatch
+   runs go through `scripts/fetch_dispatch.sh`, commit recovered data,
+   and a final `always()` gate fails the run on a missing or non-zero
+   `fetch_rc` (dispatch never releases). Permissions are scoped to
+   `contents: write` (replacing `write-all`), the auto-commit step
+   stages only `data/*` (generated files such as `funds.db` and
+   `__pycache__` are never committed; `__pycache__/`/`*.pyc` are
+   gitignored), and the accidentally-committed tracked `.pyc` files
+   were removed.
 
 ## Rejected alternatives
 
@@ -151,10 +168,13 @@ long-standing failure modes:
 
 ## Follow-ups
 
-* Update the production `amfi-data-update.yml` to the new scripts after
-  the test pipeline is reviewed (out of scope for this branch).
-* Android assets/app changes are out of scope for this branch; the
-  classifier parity is mirrored, not moved.
-* The one-time full snapshot load itself is executed by the orchestrator
-  (locally, via `scripts/snapshot_history.py`) after review, not by this
-  change.
+* ~~Update the production `amfi-data-update.yml` to the new scripts~~ —
+  completed post-merge (branch `ci/update-production-pipeline-workflow`):
+  see the post-merge note in decision 8.
+* Android assets/app changes are out of scope; the classifier parity is
+  mirrored, not moved.
+* The one-time full snapshot load was executed locally via
+  `scripts/snapshot_history.py` and pushed with the branch data; it is not
+  part of any CI workflow.
+* Same-day production release reruns (`v0.<date>` tag collision, issue
+  #40) remain out of scope.

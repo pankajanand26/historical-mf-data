@@ -1,60 +1,144 @@
-  # This workflow will install Python dependencies, run tests and lint with a variety of Python versions
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-python
-
 name: amfi-data-update
 
 on:
   push:
-    branches: [ "master" ]
+    branches: ["master"]
   pull_request:
-    branches: [ "master" ]
+    branches: ["master"]
   schedule:
-    - cron: "0 19 * * *"
+    # Tue-Sat 06:00 UTC == 11:30 IST: AMFI publishes a day's NAVs during the
+    # IST evening, so the overnight run picks up yesterday's publication.
+    - cron: "0 6 * * 2-6"
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "First date to fetch (ISO); empty = default rolling/catch-up behavior"
+        required: false
+        default: ""
+        type: string
+      end_date:
+        description: "Last date to fetch (ISO); empty = yesterday IST"
+        required: false
+        default: ""
+        type: string
+      refresh_existing:
+        description: "Merge-refresh existing days in the range too"
+        required: false
+        default: false
+        type: boolean
 
-permissions: write-all
+permissions:
+  contents: write
+
+concurrency:
+  group: amfi-data-update
+  cancel-in-progress: false
 
 jobs:
   get:
-
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.13"]
-
+    timeout-minutes: 360
+    env:
+      PYTHONPATH: ${{ github.workspace }}/src
+      RELEASE_SIZE_SAFETY_BYTES: "1900000000"
     steps:
-    - name: Get current date
-      id: date
-      run: echo "date=$(date +'%Y%m%d')" >> $GITHUB_ENV
-      # run: echo "::set-output name=date::$(date +'%Y%m%d')"
-    - uses: actions/checkout@v4
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v3
-      with:
-        python-version: ${{ matrix.python-version }}
-    - name: Install Python dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r $GITHUB_WORKSPACE/requirements.txt
-    - name: fetch-data
-      run: python $GITHUB_WORKSPACE/src/amfi/amfi_fetch.py
-    - name: create-db
-      run: python $GITHUB_WORKSPACE/src/amfi/amfi_data_process.py
-    - name: stage changes
-      run: git add data/*
-    - name: commit changes
-      uses: stefanzweifel/git-auto-commit-action@v5
-      # with:
-      #   commit_message: "update amfi data"
-      #   commit_user_name: My GitHub Actions Bot # defaults to "github-actions[bot]"
-      #   commit_user_email: my-github-actions-bot@example.org # defaults to "41898282+github-actions[bot]@users.noreply.github.com"
-      #   commit_author: Author <actions@github.com> # defaults to "username <username@users.noreply.github.com>", where "username" belongs to the author of the commit that triggered the run    - name: create tar gzip
-    - name: create tar gzip
-      run: tar -czvf funds.db.tar.gz funds.db
-    - name: echo event_name
-      run: echo ${{ github.event_name }}
-    - name: create new release
-      if: ${{ github.event_name == 'push'|| github.event_name  == 'schedule' }}
-      run: gh release create v0.${date} --generate-notes *.db.tar.gz
-      env: 
-        GH_TOKEN: ${{ github.token }} 
+      - name: Get current date
+        run: echo "date=$(date -u +'%Y%m%d')" >> "$GITHUB_ENV"
+
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -p "test_*.py"
+
+      - name: Smoke test CLI entry points
+        run: |
+          python -m amfi.amfi_fetch --help
+          python -m amfi.validate_db --help
+
+      # Manual dispatch: validated dispatch script; the fetch exit code is
+      # captured as fetch_rc and enforced by the final gate below, so a
+      # partial-failure run still commits recovered data and then fails.
+      - name: Fetch data (workflow_dispatch)
+        id: fetch_dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          START_DATE: ${{ inputs.start_date }}
+          END_DATE: ${{ inputs.end_date }}
+          REFRESH_EXISTING: ${{ inputs.refresh_existing }}
+        run: bash scripts/fetch_dispatch.sh
+
+      # Scheduled/push runs are fail-closed: a failed fetch stops the job
+      # before any build, commit, or release.
+      - name: Fetch data (push/schedule, fail-closed)
+        if: github.event_name == 'push' || github.event_name == 'schedule'
+        run: |
+          set -euo pipefail
+          python -m amfi.amfi_fetch --data-dir data
+
+      - name: Build database
+        if: github.event_name != 'pull_request'
+        run: python -m amfi.amfi_data_process --data-dir data --output funds.db
+
+      - name: Validate database (quick, blocking)
+        if: github.event_name != 'pull_request'
+        run: python -m amfi.validate_db --db funds.db
+
+      - name: Scheduled publication canary (advisory)
+        if: github.event_name == 'schedule'
+        run: python scripts/publication_canary.py --db funds.db --min-latest-rows 1000 --required-schemes 148921,122639
+        continue-on-error: true
+
+      - name: Stage data changes
+        if: github.event_name != 'pull_request'
+        run: git add data/*
+
+      - name: Commit data changes
+        if: github.event_name != 'pull_request'
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "chore: update AMFI data"
+          # explicit pattern: never commit generated files (funds.db, pycache)
+          file_pattern: "data/*"
+
+      - name: Create release archive
+        if: github.event_name == 'push' || github.event_name == 'schedule'
+        run: tar -czf funds.db.tar.gz funds.db
+
+      - name: Check release asset size
+        if: github.event_name == 'push' || github.event_name == 'schedule'
+        run: python scripts/check_release_asset_size.py funds.db.tar.gz --hard-limit-bytes 2147483648 --safety-limit-bytes "$RELEASE_SIZE_SAFETY_BYTES"
+
+      - name: Create release
+        if: github.event_name == 'push' || github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v0.${date}" --generate-notes funds.db.tar.gz
+
+      # Final gate for dispatch runs: the dispatch fetch step always exits 0
+      # (fetch_dispatch.sh records the real exit code as fetch_rc), so this
+      # step enforces it after the commit steps have saved recovered data.
+      - name: Enforce workflow_dispatch fetch result
+        if: always() && github.event_name == 'workflow_dispatch'
+        env:
+          FETCH_RC: ${{ steps.fetch_dispatch.outputs.fetch_rc }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FETCH_RC:-}" ]; then
+            echo "fetch_dispatch did not report fetch_rc (dispatch step failed)" >&2
+            exit 1
+          fi
+          if [ "$FETCH_RC" != "0" ]; then
+            echo "fetch failed with rc=$FETCH_RC (recovered data was committed; failing the run)" >&2
+            exit 1
+          fi
