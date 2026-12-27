@@ -1,62 +1,128 @@
-import sqlite3;
-import os;
-import sys;
+"""SQLite schema and batch upsert helpers for the AMFI funds database.
 
-def create_schema(conn: sqlite3.Connection):
-    cur = conn.cursor()
-    cur.execute(" CREATE TABLE IF NOT EXISTS scheme_data (scheme_code INT PRIMARY KEY, scheme_name TEXT) ")
-    cur.execute("CREATE TABLE IF NOT EXISTS nav_data (scheme_code INT, date DATE, nav FLOAT, foreign key(scheme_code) references schemes(scheme_code))")
-    cur.execute("CREATE TABLE IF NOT EXISTS isin_data (scheme_code INT, isin_payout TEXT, isin_reinvestment TEXT, foreign key(scheme_code) references scheme_data(scheme_code))")
-    cur.close()
+The schema is the corrected post-overhaul version (issue #34): the nav_data
+foreign key points at the real ``scheme_data`` table, NAVs are constrained
+positive, and only the two ISIN lookup indexes are created (the legacy
+``scheme_code_index`` / ``date_index`` / ``isin_index3`` indexes duplicated
+primary keys and were dropped).
 
-def insert_scheme(conn: sqlite3.Connection, scheme_code: int, scheme_name: str):
-    cur = conn.cursor()
-    cur.execute("INSERT OR REPLACE INTO scheme_data VALUES (?, ?)", (scheme_code, scheme_name))
-    cur.close()
+All upserts use explicit column lists and ``INSERT ... ON CONFLICT ... DO
+UPDATE`` (never ``INSERT OR REPLACE``, which deletes and re-inserts rows and
+would break foreign-key semantics).  Within one batch the last row wins.
+"""
 
-def insert_nav(conn: sqlite3.Connection, scheme_code: int, date: str, nav: float):
-    cur = conn.cursor()
-    cur.execute("INSERT INTO nav_data VALUES (?, ?, ?)", (scheme_code, date, nav))
-    cur.close()
+from __future__ import annotations
 
-def insert_isin(conn: sqlite3.Connection, scheme_code: int, isin_payout: str, isin_reinvestment: str):
-    cur = conn.cursor()
-    cur.execute("INSERT OR REPLACE INTO isin_data VALUES (?, ?, ?)", (scheme_code, isin_payout, isin_reinvestment))
-    cur.close()
+import sqlite3
+from pathlib import Path
+from typing import Iterable, Sequence
 
-def create_indexes(conn: sqlite3.Connection):
-    cur = conn.cursor()
-    cur.execute("CREATE INDEX IF NOT EXISTS scheme_code_index ON scheme_data(scheme_code)")
-    cur.execute("CREATE INDEX IF NOT EXISTS date_index ON nav_data(scheme_code, date)")
-    cur.execute("CREATE INDEX IF NOT EXISTS isin_index1 ON isin_data(isin_payout)")
-    cur.execute("CREATE INDEX IF NOT EXISTS isin_index2 ON isin_data(isin_payout)")
-    cur.execute("CREATE INDEX IF NOT EXISTS isin_index3 ON isin_data(scheme_code)")
-    cur.close()
+__all__ = [
+    "CHUNK_SIZE",
+    "create_connection",
+    "create_schema",
+    "create_indexes",
+    "upsert_schemes",
+    "upsert_isins",
+    "upsert_navs",
+]
 
-def create_connection(db_file):
-    conn = None
-    try:
-        conn = sqlite3.connect(db_file)
-    except Exception as e:
-            print(e)
+CHUNK_SIZE = 5000
+
+_SCHEMA_DDL = (
+    """
+    CREATE TABLE scheme_data (
+      scheme_code INTEGER PRIMARY KEY,
+      scheme_name TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE nav_data (
+      scheme_code INTEGER NOT NULL,
+      date TEXT NOT NULL,
+      nav REAL NOT NULL CHECK (nav > 0),
+      PRIMARY KEY (scheme_code, date),
+      FOREIGN KEY (scheme_code) REFERENCES scheme_data(scheme_code)
+    )
+    """,
+    """
+    CREATE TABLE isin_data (
+      scheme_code INTEGER PRIMARY KEY,
+      isin_payout TEXT NOT NULL DEFAULT '',
+      isin_reinvestment TEXT NOT NULL DEFAULT '',
+      FOREIGN KEY (scheme_code) REFERENCES scheme_data(scheme_code)
+    )
+    """,
+)
+
+
+def create_connection(db_path, *, foreign_keys: bool = True) -> sqlite3.Connection:
+    """Open a connection; enable ``PRAGMA foreign_keys`` unless disabled.
+
+    Errors (bad path, unreadable file) propagate — they are never swallowed.
+    """
+    conn = sqlite3.connect(str(db_path))
+    if foreign_keys:
+        conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
-if __name__=="__main__":
-    conn = sqlite3.connect('funds.db')
-    if conn is None:
-        print("Error: could not connect to the database.")
-        sys.exit(1)
-    if os.path.exists('funds.db'):
-        print("Yes, file exists.")
-    create_schema(conn)
-    insert_scheme(conn, 1, "Scheme 1")
-    insert_scheme(conn, 2, "Scheme 2")
-    insert_scheme(conn, 3, "Scheme 3")
-    insert_nav(conn, 1, "01-01-2020", 19.0)
-    insert_nav(conn, 2, "02-01-2020", 20.0)
-    insert_nav(conn, 1, "03-01-2020", 21.0)
-    insert_isin(conn, 1, "ISIN1", "ISIN4")
-    insert_isin(conn, 2, "ISIN2", "ISIN5")
-    insert_isin(conn, 3, "ISIN3", "ISIN6")
-    create_indexes(conn)
-    conn.close()
+
+def create_schema(conn: sqlite3.Connection) -> None:
+    """Create the exact post-overhaul tables (see module docstring)."""
+    conn.execute(_SCHEMA_DDL[0])
+    conn.execute(_SCHEMA_DDL[1])
+    conn.execute(_SCHEMA_DDL[2])
+
+
+def create_indexes(conn: sqlite3.Connection) -> None:
+    """Create the two ISIN lookup indexes (and nothing else)."""
+    conn.execute("CREATE INDEX IF NOT EXISTS isin_index1 ON isin_data(isin_payout)")
+    conn.execute("CREATE INDEX IF NOT EXISTS isin_index2 ON isin_data(isin_reinvestment)")
+
+
+def _chunked(rows: Sequence) -> Iterable[Sequence]:
+    for start in range(0, len(rows), CHUNK_SIZE):
+        yield rows[start:start + CHUNK_SIZE]
+
+
+def upsert_schemes(conn: sqlite3.Connection,
+                   rows: Sequence[tuple[int, str]]) -> int:
+    """Upsert scheme names; a blank incoming name never overwrites a stored one."""
+    statement = (
+        "INSERT INTO scheme_data(scheme_code, scheme_name) VALUES (?, ?) "
+        "ON CONFLICT(scheme_code) DO UPDATE SET scheme_name = "
+        "CASE WHEN excluded.scheme_name <> '' "
+        "THEN excluded.scheme_name ELSE scheme_data.scheme_name END"
+    )
+    for chunk in _chunked(list(rows)):
+        conn.executemany(statement, chunk)
+    return len(rows)
+
+
+def upsert_isins(conn: sqlite3.Connection,
+                 rows: Sequence[tuple[int, str, str]]) -> int:
+    """Upsert ISINs; each column updates independently and only when non-empty."""
+    statement = (
+        "INSERT INTO isin_data(scheme_code, isin_payout, isin_reinvestment) "
+        "VALUES (?, ?, ?) "
+        "ON CONFLICT(scheme_code) DO UPDATE SET "
+        "isin_payout = CASE WHEN excluded.isin_payout <> '' "
+        "THEN excluded.isin_payout ELSE isin_data.isin_payout END, "
+        "isin_reinvestment = CASE WHEN excluded.isin_reinvestment <> '' "
+        "THEN excluded.isin_reinvestment ELSE isin_data.isin_reinvestment END"
+    )
+    for chunk in _chunked(list(rows)):
+        conn.executemany(statement, chunk)
+    return len(rows)
+
+
+def upsert_navs(conn: sqlite3.Connection,
+                rows: Sequence[tuple[int, str, float]]) -> int:
+    """Upsert NAVs; the last row for a (scheme_code, date) key wins."""
+    statement = (
+        "INSERT INTO nav_data(scheme_code, date, nav) VALUES (?, ?, ?) "
+        "ON CONFLICT(scheme_code, date) DO UPDATE SET nav = excluded.nav"
+    )
+    for chunk in _chunked(list(rows)):
+        conn.executemany(statement, chunk)
+    return len(rows)

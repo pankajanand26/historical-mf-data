@@ -1,0 +1,98 @@
+name: amfi-pipeline-test-release
+
+on:
+  # Pushes to the feature branch trigger the pipeline ONLY when the commit
+  # message contains [test-release] (see the job-level `if` below): the
+  # full snapshot history load is run locally via
+  # scripts/snapshot_history.py and pushed, so ordinary code/data pushes
+  # must not re-run an expensive pipeline. Manual workflow_dispatch always
+  # runs (dispatchable once the workflow is on the default branch).
+  # Pushes made by GITHUB_TOKEN (the auto-commit step below) do NOT
+  # re-trigger workflow runs, so there is no loop.
+  push:
+    branches:
+      - fix/amfi-data-pipeline
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: amfi-pipeline-test-release
+  cancel-in-progress: false
+
+jobs:
+  pipeline:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[test-release]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      PYTHONPATH: ${{ github.workspace }}/src
+      RELEASE_SIZE_SAFETY_BYTES: "1900000000"
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -p "test_*.py"
+
+      - name: Smoke test CLI entry points
+        run: |
+          python -m amfi.amfi_fetch --help
+          python -m amfi.validate_db --help
+
+      - name: Incremental rolling refresh (10-day window, prefer-incoming merge)
+        run: python -m amfi.amfi_fetch --data-dir data
+
+      - name: Commit rolling refresh data
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "chore: 10-day rolling AMFI refresh (pipeline test release)"
+          file_pattern: "data/*"
+
+      - name: Build database
+        run: python -m amfi.amfi_data_process --data-dir data --output funds.db
+
+      - name: Validate database (quick)
+        run: python -m amfi.validate_db --db funds.db
+
+      - name: Validate database (full)
+        run: python -m amfi.validate_db --db funds.db --full
+
+      - name: Publication canary (advisory)
+        run: python scripts/publication_canary.py --db funds.db --min-latest-rows 1000 --required-schemes 148921,122639
+        continue-on-error: true
+
+      - name: Create tarball
+        run: tar -czf funds.db.tar.gz funds.db
+
+      - name: Release asset size gate
+        run: python scripts/check_release_asset_size.py funds.db.tar.gz --hard-limit-bytes 2147483648 --safety-limit-bytes "$RELEASE_SIZE_SAFETY_BYTES"
+
+      - name: Create prerelease test release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="pipeline-test-v0.$(date -u +%Y%m%d)-run${GITHUB_RUN_NUMBER}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "tag $TAG already exists" >&2
+            exit 1
+          fi
+          SHA="$(git rev-parse HEAD)"
+          gh release create "$TAG" funds.db.tar.gz --target "$SHA" --prerelease \
+            --title "Pipeline test release $TAG" \
+            --notes "Test release from branch ${GITHUB_REF_NAME} (commit ${SHA}): full snapshot history data (loaded locally via scripts/snapshot_history.py) + 10-day rolling refresh, test asset. Not a production release."
