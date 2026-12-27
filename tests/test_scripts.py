@@ -17,6 +17,7 @@ from unittest.mock import patch
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "amfi-pipeline-test-release.yml"
+PRODUCTION_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "amfi-data-update.yml"
 
 
 def load_script(name):
@@ -539,6 +540,140 @@ class TestSnapshotHistoryScript(unittest.TestCase):
         self.assertIn("0.25", result.stdout)
 
 
+class TestProductionWorkflowContract(unittest.TestCase):
+    """Stdlib-only text contract checks for the updated production workflow."""
+
+    def setUp(self):
+        self.assertTrue(PRODUCTION_WORKFLOW.is_file(),
+                        "production workflow must exist")
+        self.text = PRODUCTION_WORKFLOW.read_text()
+        self.on_block = self.text.split("\non:\n", 1)[1].split(
+            "\npermissions:", 1)[0]
+
+    def test_name_and_triggers(self):
+        self.assertIn("name: amfi-data-update", self.text)
+        self.assertIn('  push:\n    branches: ["master"]\n', self.on_block)
+        self.assertIn('  pull_request:\n    branches: ["master"]\n', self.on_block)
+        # Tue-Sat 06:00 UTC == 11:30 IST (AMFI publishes IST evenings)
+        self.assertIn('- cron: "0 6 * * 2-6"', self.on_block)
+        self.assertIn("workflow_dispatch:", self.on_block)
+
+    def test_dispatch_inputs(self):
+        for name, typ in (("start_date", "string"), ("end_date", "string"),
+                          ("refresh_existing", "boolean")):
+            self.assertIn(f"      {name}:", self.on_block)
+            self.assertIn(f"        type: {typ}", self.on_block)
+            self.assertIn("description:", self.on_block)
+        self.assertIn('default: ""', self.on_block)
+        self.assertIn("default: false", self.on_block)
+
+    def test_permissions_concurrency_timeout_and_env(self):
+        self.assertIn("permissions:\n  contents: write", self.text)
+        self.assertIn("concurrency:", self.text)
+        self.assertIn("group: amfi-data-update", self.text)
+        self.assertIn("cancel-in-progress: false", self.text)
+        self.assertIn("timeout-minutes: 360", self.text)
+        self.assertIn("PYTHONPATH: ${{ github.workspace }}/src", self.text)
+        self.assertIn('RELEASE_SIZE_SAFETY_BYTES: "1900000000"', self.text)
+
+    def test_checkout_and_setup_steps(self):
+        self.assertIn("actions/checkout@v4", self.text)
+        self.assertIn("actions/setup-python@v5", self.text)
+        self.assertIn('"3.13"', self.text)
+        self.assertIn("python -m pip install --upgrade pip", self.text)
+        self.assertIn("pip install -r requirements.txt", self.text)
+        self.assertIn("date=$(date -u +'%Y%m%d')", self.text)
+        self.assertIn('>> "$GITHUB_ENV"', self.text)
+
+    def test_tests_and_smoke_run_before_fetch_and_build(self):
+        tests_idx = self.text.index("python -m unittest discover -s tests")
+        smoke_idx = self.text.index("python -m amfi.amfi_fetch --help")
+        fetch_idx = self.text.index("scripts/fetch_dispatch.sh")
+        build_idx = self.text.index("python -m amfi.amfi_data_process")
+        self.assertLess(tests_idx, fetch_idx)
+        self.assertLess(smoke_idx, fetch_idx)
+        self.assertLess(fetch_idx, build_idx)
+
+    def test_dispatch_fetch_step_env_indirection(self):
+        self.assertIn("id: fetch_dispatch", self.text)
+        self.assertIn("run: bash scripts/fetch_dispatch.sh", self.text)
+        self.assertIn("START_DATE: ${{ inputs.start_date }}", self.text)
+        self.assertIn("END_DATE: ${{ inputs.end_date }}", self.text)
+        self.assertIn("REFRESH_EXISTING: ${{ inputs.refresh_existing }}", self.text)
+        # inputs are only ever interpolated into step env mappings, never
+        # directly into run script text
+        for line in self.text.splitlines():
+            if "${{ inputs." in line:
+                self.assertRegex(
+                    line, r"^\s+[A-Z_]+: \$\{\{ inputs\.[a-z_]+ \}\}\s*$",
+                    f"raw inputs interpolation outside env mapping: {line!r}")
+
+    def test_push_schedule_fetch_fail_closed(self):
+        # fetch, tar, size gate, and release all carry the push||schedule guard
+        self.assertEqual(
+            self.text.count("if: github.event_name == 'push' "
+                            "|| github.event_name == 'schedule'"), 4)
+        self.assertIn("set -euo pipefail", self.text)
+        self.assertIn("python -m amfi.amfi_fetch --data-dir data", self.text)
+
+    def test_build_validate_stage_commit_guarded_not_pr(self):
+        # build, validate, stage, commit: skipped on pull requests
+        self.assertEqual(
+            self.text.count("if: github.event_name != 'pull_request'"), 4)
+        self.assertIn(
+            "python -m amfi.amfi_data_process --data-dir data --output funds.db",
+            self.text)
+        self.assertIn("python -m amfi.validate_db --db funds.db", self.text)
+        self.assertIn("git add data/*", self.text)
+
+    def test_commit_message_and_file_pattern(self):
+        self.assertIn("stefanzweifel/git-auto-commit-action@v5", self.text)
+        self.assertIn('commit_message: "chore: update AMFI data"', self.text)
+        self.assertIn('file_pattern: "data/*"', self.text)
+
+    def test_canary_scheduled_only_advisory(self):
+        self.assertIn("if: github.event_name == 'schedule'", self.text)
+        self.assertIn("publication_canary.py --db funds.db", self.text)
+        self.assertIn("--min-latest-rows 1000", self.text)
+        self.assertIn("--required-schemes 148921,122639", self.text)
+        self.assertIn("continue-on-error: true", self.text)
+
+    def test_tar_size_release_steps(self):
+        self.assertIn("tar -czf funds.db.tar.gz funds.db", self.text)
+        self.assertIn("check_release_asset_size.py funds.db.tar.gz", self.text)
+        self.assertIn("--hard-limit-bytes 2147483648", self.text)
+        self.assertIn('safety-limit-bytes "$RELEASE_SIZE_SAFETY_BYTES"', self.text)
+        # production tag kept; dispatch never releases (its guard excludes it)
+        self.assertIn('gh release create "v0.${date}" --generate-notes '
+                      'funds.db.tar.gz', self.text)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", self.text)
+
+    def test_dispatch_final_gate(self):
+        self.assertIn(
+            "if: always() && github.event_name == 'workflow_dispatch'",
+            self.text)
+        self.assertIn("FETCH_RC: ${{ steps.fetch_dispatch.outputs.fetch_rc }}",
+                      self.text)
+        # requires a reported fetch_rc, then rc == 0
+        self.assertIn('-z "${FETCH_RC:-}"', self.text)
+        self.assertIn('"$FETCH_RC" != "0"', self.text)
+
+    def test_pr_runs_tests_and_smoke_only(self):
+        # every data/build/release action lives in a guarded step
+        needles = ("scripts/fetch_dispatch.sh", "amfi.amfi_data_process",
+                   "amfi.validate_db --db funds.db", "git add data/*",
+                   "auto-commit-action", "tar -czf funds.db.tar.gz",
+                   "check_release_asset_size.py", "gh release create")
+        for needle in needles:
+            with self.subTest(step=needle):
+                idx = self.text.index(needle)
+                step_start = self.text.rfind("\n      - name:", 0, idx)
+                self.assertGreaterEqual(step_start, 0)
+                step_header = self.text[step_start:idx]
+                self.assertIn("if:", step_header,
+                              f"unguarded step containing {needle!r}")
+
+
 class TestTestReleaseWorkflowContract(unittest.TestCase):
     """Stdlib-only text contract checks for the new branch-only workflow."""
 
@@ -646,6 +781,18 @@ class TestDependencyContract(unittest.TestCase):
     def test_requirements_is_requests_only(self):
         requirements = (REPO_ROOT / "requirements.txt").read_text().split()
         self.assertEqual(requirements, ["requests"])
+
+    def test_no_tracked_pycache_or_pyc_files(self):
+        # generated bytecode must never be tracked again (3858d8cb)
+        result = subprocess.run(["git", "ls-files"], capture_output=True,
+                                text=True, cwd=str(REPO_ROOT))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        offenders = [f for f in result.stdout.splitlines()
+                     if "__pycache__" in f or f.endswith(".pyc")]
+        self.assertEqual(offenders, [])
+        gitignore = (REPO_ROOT / ".gitignore").read_text()
+        self.assertIn("__pycache__/", gitignore)
+        self.assertIn("*.pyc", gitignore)
 
     def test_no_yaml_or_third_party_imports_in_scripts(self):
         for script in (REPO_ROOT / "scripts").glob("*.py"):

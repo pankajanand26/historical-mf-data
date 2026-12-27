@@ -25,7 +25,7 @@ a `funds.db.tar.gz` asset for the Android app.
 
 Scripts and modules also work when run directly, e.g.
 `python src/amfi/amfi_fetch.py` and `python src/amfi/amfi_data_process.py`
-(the unchanged production workflow runs them this way). The only runtime
+(from the repository root, without setting `PYTHONPATH`). The only runtime
 dependency is `requests` (see `requirements.txt`).
 
 ### One-time full snapshot load
@@ -126,21 +126,35 @@ below a decimal safety threshold of **1.9 GB** (hard limit 2 GiB =
 
 ### Workflows
 
-* `.github/workflows/amfi-pipeline-test-release.yml` — **branch-only test
-  pipeline**. It triggers on **push to `fix/amfi-data-pipeline`** but only
-  when the commit message contains `[test-release]` (a job-level `if`
-  guard; GitHub only allows `workflow_dispatch` for workflows on the
-  default branch, so a feature-branch workflow must be push-triggered to
-  be runnable before merge). The **full history snapshot load is run
-  locally** via `scripts/snapshot_history.py` and pushed with the
-  `[test-release]` trigger commit — the workflow itself does not re-fetch
-  history. Its steps: unit tests, a 10-day rolling refresh (prefer-incoming
-  merge), build DB, quick + full validation, advisory canary, tarball,
-  size gate, and a `pipeline-test-*` **prerelease**. Manual
-  `workflow_dispatch` always runs once the workflow is on `master`/the
-  default branch. Pushes made by `GITHUB_TOKEN` (the auto-commit step) do
-  not re-trigger workflow runs, so the pipeline cannot loop on its own
-  commits.
-* `.github/workflows/amfi-data-update.yml` — the existing production
-  workflow, unchanged on this branch; it will be updated to use the new
-  scripts after the test pipeline is reviewed.
+* `.github/workflows/amfi-data-update.yml` — the **production pipeline**
+  (updated post-merge of PR #47). Triggers: `push`/`pull_request` on
+  `master`, `schedule` Tue–Sat 06:00 UTC (`0 6 * * 2-6`, 11:30 IST — AMFI
+  publishes during the IST evening, so the overnight run picks up
+  yesterday's data; this replaces the old 19:00 UTC daily cron), and
+  manual `workflow_dispatch` with `start_date`/`end_date`/
+  `refresh_existing` inputs. Every run executes the unit tests and CLI
+  smoke checks; pull requests stop there. Push/schedule runs fetch the
+  10-day rolling refresh **fail-closed** (a failed fetch stops the job
+  before build/commit/release), build and validate the DB (quick
+  validation is blocking), commit `data/*` (explicit `file_pattern`, so
+  generated files like `funds.db` or `__pycache__` are never committed),
+  run the advisory publication canary on scheduled runs, and — on
+  push/schedule only — create the `v0.<date>` release with the tarball
+  behind the 1.9 GB / 2 GiB size gate. Dispatch runs use
+  `scripts/fetch_dispatch.sh` (input validation, exit code captured as
+  `fetch_rc`), commit whatever data was recovered, and a final
+  `always()` gate then fails the run if `fetch_rc` is missing or
+  non-zero — dispatch never creates a release. Permissions are scoped to
+  `contents: write`; `__pycache__/` and `*.pyc` are gitignored.
+* `.github/workflows/amfi-pipeline-test-release.yml` — the branch test
+  pipeline from the hardening work, kept for manual test releases. It
+  triggers on **push to `fix/amfi-data-pipeline`** only when the commit
+  message contains `[test-release]` (a job-level `if` guard), or via
+  manual `workflow_dispatch` (available once the workflow is on the
+  default branch). It does not re-fetch history (the full snapshot load
+  was run locally via `scripts/snapshot_history.py` and pushed); its
+  steps are unit tests, a 10-day rolling refresh (prefer-incoming
+  merge), DB build, quick + full validation, advisory canary, tarball,
+  size gate, and a `pipeline-test-*` **prerelease**. Pushes made by
+  `GITHUB_TOKEN` (the auto-commit step) do not re-trigger workflow runs,
+  so the pipeline cannot loop on its own commits.
