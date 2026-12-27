@@ -98,12 +98,18 @@ long-standing failure modes:
    backfill (`--start-date 2006-04-01 --refresh-existing`) is an explicit,
    occasional operation. `--refresh-days 0` is pure catch-up.
 
-8. **Test-release workflow first.** The new
-   `amfi-pipeline-test-release.yml` (manual `workflow_dispatch` only)
+8. **Test-release workflow first, push-triggered on the branch.** The new
+   `amfi-pipeline-test-release.yml` runs on every push to
+   `fix/amfi-data-pipeline` (a `workflow_dispatch`-only workflow cannot be
+   dispatched until it exists on the default branch, and a test release is
+   wanted *before* merge) and additionally exposes manual
+   `workflow_dispatch` inputs for use once it lands on `master`. It
    exercises the whole pipeline and publishes a `pipeline-test-*`
-   prerelease; the production `amfi-data-update.yml` stays byte-identical
-   on this branch and will be switched over after review. Release assets
-   are gated below a 1.9 GB decimal safety threshold (hard limit 2 GiB).
+   prerelease; pushes made by `GITHUB_TOKEN` (the auto-commit steps) do
+   not re-trigger workflow runs, so the pipeline cannot loop on its own
+   commits. The production `amfi-data-update.yml` stays byte-identical on
+   this branch and will be switched over after review. Release assets are
+   gated below a 1.9 GB decimal safety threshold (hard limit 2 GiB).
 
 ## Rejected alternatives
 

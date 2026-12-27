@@ -100,11 +100,17 @@ below a decimal safety threshold of **1.9 GB** (hard limit 2 GiB =
 ### Workflows
 
 * `.github/workflows/amfi-pipeline-test-release.yml` — **branch-only test
-  pipeline** (`workflow_dispatch`): runs the test suite, a full
-  2006+ backfill, a 10-day rolling refresh, builds and validates the DB,
-  runs the advisory canary, tars it, enforces the size gate, and creates a
-  `pipeline-test-*` **prerelease**. This is the pipeline preview for this
-  overhaul.
+  pipeline**: it triggers on every **push to `fix/amfi-data-pipeline`**
+  (GitHub only allows `workflow_dispatch` for workflows that exist on the
+  default branch, so a feature-branch workflow must be push-triggered to
+  be runnable before merge). It runs the test suite, a full 2006+
+  backfill, a 10-day rolling refresh, builds and validates the DB, runs
+  the advisory canary, tars it, enforces the size gate, and creates a
+  `pipeline-test-*` **prerelease**. The manual `workflow_dispatch` inputs
+  remain for use once the workflow is on `master`/the default branch.
+  Pushes made by `GITHUB_TOKEN` (the auto-commit steps) do not re-trigger
+  workflow runs, so the pipeline cannot loop on its own commits. This is
+  the pipeline preview for this overhaul.
 * `.github/workflows/amfi-data-update.yml` — the existing production
   workflow, unchanged on this branch; it will be updated to use the new
   scripts after the test pipeline is reviewed.

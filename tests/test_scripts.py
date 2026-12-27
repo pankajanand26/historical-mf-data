@@ -334,10 +334,28 @@ class TestTestReleaseWorkflowContract(unittest.TestCase):
         self.assertTrue(WORKFLOW.is_file(), "test-release workflow must exist")
         self.text = WORKFLOW.read_text()
 
-    def test_workflow_dispatch_only(self):
+    def test_push_trigger_only_for_feature_branch_plus_dispatch(self):
+        import re
         self.assertIn("workflow_dispatch", self.text)
-        for forbidden in ("\n  push:", "\n  pull_request:", "\n  schedule:"):
-            self.assertNotIn(forbidden, self.text)
+        # manual dispatch inputs retained for later use once the workflow
+        # is on the default branch
+        self.assertIn("start_date", self.text)
+        self.assertIn("end_date", self.text)
+        self.assertNotIn("pull_request", self.text)
+        self.assertNotIn("schedule:", self.text)
+        # push trigger exists and is restricted to this branch only
+        self.assertRegex(
+            self.text,
+            r"\n  push:\n    branches:\n      - fix/amfi-data-pipeline\n")
+        on_block = self.text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        push_block = on_block.split("push:", 1)[1].split("workflow_dispatch:", 1)[0]
+        branches = re.findall(r"-\s*(\S+)", push_block)
+        self.assertEqual(branches, ["fix/amfi-data-pipeline"])
+
+    def test_push_event_defaults_start_date(self):
+        # push events carry no dispatch inputs: the validation step must
+        # default the start date so the full backfill still runs
+        self.assertIn("${INPUT_START_DATE:-2006-04-01}", self.text)
 
     def test_job_env_pythonpath_and_safety_bytes(self):
         self.assertIn("PYTHONPATH: ${{ github.workspace }}/src", self.text)
@@ -394,7 +412,8 @@ class TestTestReleaseWorkflowContract(unittest.TestCase):
                     f"raw inputs interpolation outside env mapping: {line!r}")
         self.assertIn("INPUT_START_DATE: ${{ inputs.start_date }}", self.text)
         self.assertIn("INPUT_END_DATE: ${{ inputs.end_date }}", self.text)
-        self.assertIn('"$INPUT_START_DATE"', self.text)
+        # env indirection with a push-event default for the start date
+        self.assertIn('"${INPUT_START_DATE:-2006-04-01}"', self.text)
         self.assertIn('"$INPUT_END_DATE"', self.text)
 
     def test_checkout_and_python_setup(self):
