@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -540,6 +541,286 @@ class TestSnapshotHistoryScript(unittest.TestCase):
         self.assertIn("0.25", result.stdout)
 
 
+class TestPublishReleaseScript(unittest.TestCase):
+    """Idempotent release publication script (issue #50), fake gh, no network.
+
+    The release-existence probe is a `gh api --include` call whose HTTP
+    status the fake drives via FAKE_PROBE_MODE: 200 (release exists), 404
+    (confirmed missing), 500 (operational error), network (no output),
+    200-fail (status says 200 but the CLI errored). Only a confirmed 404
+    may create and only a clean 200 may update; anything else must fail
+    closed without publishing.
+    """
+
+    TAG = "v0.20261227"
+    SLUG = "acme/historical-mf-data"
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fake_bin = Path(self.tmp.name) / "bin"
+        self.fake_bin.mkdir()
+        self.log = Path(self.tmp.name) / "gh.log"
+        self.notes_copy = Path(self.tmp.name) / "notes.md"
+        self.mktemp_dir = Path(self.tmp.name) / "mktemp"
+        self.mktemp_dir.mkdir()
+        self.asset = Path(self.tmp.name) / "funds.db.tar.gz"
+        self.asset.write_bytes(b"x" * 1234)
+        # fake gh: records full argv per invocation, drives the api probe
+        # via FAKE_PROBE_MODE, copies --notes-file payloads out for
+        # inspection, and maps upload/edit/create exit codes to FAKE_* env
+        fake_gh = r'''#!/bin/sh
+printf '%s\n' "$*" >> __LOG__
+[ -n "${GH_TOKEN:-}" ] || exit 99
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--notes-file" ]; then
+    cp "$a" __NOTES_COPY__
+  fi
+  prev="$a"
+done
+case "$1:$2" in
+  api:--include)
+    case "${FAKE_PROBE_MODE:-200}" in
+      200) printf 'HTTP/2.0 200 OK\n{"id": 1}\n'; exit 0 ;;
+      404) printf 'HTTP/2.0 404 Not Found\n'; exit 1 ;;
+      500) printf 'HTTP/2.0 500 Internal Server Error\n'; exit 1 ;;
+      network) exit 7 ;;
+      200-fail) printf 'HTTP/2.0 200 OK\n'; exit 1 ;;
+    esac
+    exit 1 ;;
+  repo:view)
+    printf '%s\n' "${FAKE_REPO_SLUG:-fallback/repo}"
+    exit 0 ;;
+  release:upload) exit "${FAKE_UPLOAD_RC:-0}" ;;
+  release:edit) exit "${FAKE_EDIT_RC:-0}" ;;
+  release:create) exit "${FAKE_CREATE_RC:-0}" ;;
+esac
+exit 1
+'''
+        fake_gh = fake_gh.replace("__LOG__", shlex.quote(str(self.log)))
+        fake_gh = fake_gh.replace("__NOTES_COPY__",
+                                  shlex.quote(str(self.notes_copy)))
+        (self.fake_bin / "gh").write_text(fake_gh)
+        (self.fake_bin / "gh").chmod(0o755)
+        self.sha = "0123456789abcdef0123456789abcdef01234567"
+
+    def run_publish(self, args, env_extra=None):
+        for path in (self.log, self.notes_copy):
+            if path.exists():
+                path.unlink()
+        env = dict(os.environ)
+        # keep the notes deterministic: strip ambient GITHUB_* if any
+        for key in list(env):
+            if key.startswith("GITHUB_"):
+                del env[key]
+        env.update({
+            "PATH": f"{self.fake_bin}:{os.environ.get('PATH', '')}",
+            "GH_TOKEN": "test-token",
+            "TMPDIR": str(self.mktemp_dir),
+            "GITHUB_REPOSITORY": self.SLUG,
+        })
+        env.update(env_extra or {})
+        return subprocess.run(
+            ["bash", str(REPO_ROOT / "scripts" / "publish_release.sh")]
+            + list(args),
+            capture_output=True, text=True, env=env, cwd=str(REPO_ROOT))
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [line for line in self.log.read_text().splitlines() if line]
+
+    def probe_call(self):
+        return f"api --include repos/{self.SLUG}/releases/tags/{self.TAG}"
+
+    def test_probe_200_updates_existing_release_in_place(self):
+        result = self.run_publish(
+            [self.TAG, str(self.asset), self.sha],
+            env_extra={"FAKE_PROBE_MODE": "200"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        self.assertEqual(len(calls), 3)  # probe + upload + edit
+        self.assertIn(self.probe_call(), calls[0])
+        self.assertIn(f"release upload {self.TAG} {self.asset} --clobber",
+                      calls[1])
+        edit = calls[2]
+        self.assertIn(f"release edit {self.TAG}", edit)
+        self.assertIn(f"--title {self.TAG}", edit)
+        self.assertIn("--notes-file ", edit)
+        for call in calls:
+            self.assertNotIn("release create", call)
+
+    def test_probe_404_creates_with_target_and_notes(self):
+        result = self.run_publish(
+            [self.TAG, str(self.asset), self.sha],
+            env_extra={"FAKE_PROBE_MODE": "404",
+                       "GITHUB_SERVER_URL": "https://github.example",
+                       "GITHUB_RUN_ID": "424242",
+                       "GITHUB_REF_NAME": "master"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        self.assertEqual(len(calls), 2)  # probe (404) + create
+        self.assertIn(self.probe_call(), calls[0])
+        create = calls[1]
+        self.assertIn(f"release create {self.TAG} {self.asset}", create)
+        self.assertIn(f"--title {self.TAG}", create)
+        self.assertIn("--notes-file ", create)
+        self.assertIn(f"--target {self.sha}", create)
+        # deterministic notes content: build commit + tag-target statement
+        notes = self.notes_copy.read_text()
+        self.assertIn(self.TAG, notes)
+        self.assertIn(f"Build commit: {self.sha}", notes)
+        self.assertIn("funds.db.tar.gz", notes)
+        self.assertIn("1234", notes)
+        self.assertIn(
+            "https://github.example/acme/historical-mf-data"
+            "/actions/runs/424242", notes)
+        self.assertIn("master", notes)
+        self.assertIn("in place", notes)
+        self.assertIn("tag's target is not moved", notes)
+
+    def test_rerun_refreshes_notes_with_new_run_id_sha_and_size(self):
+        self.asset.write_bytes(b"y" * 4321)
+        new_sha = "fedcba9876543210fedcba9876543210fedcba98"
+        result = self.run_publish(
+            [self.TAG, str(self.asset), new_sha],
+            env_extra={"FAKE_PROBE_MODE": "200",
+                       "GITHUB_SERVER_URL": "https://github.example",
+                       "GITHUB_RUN_ID": "999999"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        notes = self.notes_copy.read_text()
+        self.assertIn(f"Build commit: {new_sha}", notes)
+        self.assertIn("4321", notes)
+        self.assertIn("actions/runs/999999", notes)
+        self.assertNotIn(self.sha, notes)
+        self.assertNotIn("1234", notes)
+
+    def test_probe_500_fails_closed_without_publishing(self):
+        # an operational probe error must not fall back to create, even
+        # though create itself would succeed here
+        result = self.run_publish(
+            [self.TAG, str(self.asset), self.sha],
+            env_extra={"FAKE_PROBE_MODE": "500", "FAKE_CREATE_RC": "0"})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        calls = self.calls()
+        self.assertEqual(calls, [self.probe_call()])
+        self.assertIn("existence probe failed", result.stderr)
+        self.assertIn("500", result.stderr)
+        # no temp files left behind
+        self.assertEqual(list(self.mktemp_dir.iterdir()), [])
+
+    def test_probe_network_failure_fails_closed_without_publishing(self):
+        # no output at all: neither 200 nor 404 is confirmed
+        result = self.run_publish(
+            [self.TAG, str(self.asset), self.sha],
+            env_extra={"FAKE_PROBE_MODE": "network", "FAKE_CREATE_RC": "0"})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        calls = self.calls()
+        self.assertEqual(calls, [self.probe_call()])
+        self.assertIn("existence probe failed", result.stderr)
+        self.assertEqual(list(self.mktemp_dir.iterdir()), [])
+
+    def test_probe_200_with_cli_error_fails_closed(self):
+        # status line says 200 but gh exited nonzero: ambiguous, refuse
+        result = self.run_publish(
+            [self.TAG, str(self.asset), self.sha],
+            env_extra={"FAKE_PROBE_MODE": "200-fail"})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        calls = self.calls()
+        self.assertEqual(calls, [self.probe_call()])
+        self.assertIn("existence probe failed", result.stderr)
+
+    def test_upload_failure_propagates_nonzero(self):
+        result = self.run_publish(
+            [self.TAG, str(self.asset), self.sha],
+            env_extra={"FAKE_PROBE_MODE": "200", "FAKE_UPLOAD_RC": "3"})
+        self.assertEqual(result.returncode, 3, result.stderr)
+        calls = self.calls()
+        self.assertEqual(len(calls), 2)  # probe + failed upload, no edit
+        self.assertTrue(calls[1].startswith(
+            f"release upload {self.TAG}"), calls)
+
+    def test_edit_failure_propagates_nonzero(self):
+        result = self.run_publish(
+            [self.TAG, str(self.asset), self.sha],
+            env_extra={"FAKE_PROBE_MODE": "200", "FAKE_EDIT_RC": "5"})
+        self.assertEqual(result.returncode, 5, result.stderr)
+        calls = self.calls()
+        self.assertIn(f"release upload {self.TAG} {self.asset} --clobber",
+                      calls[1])
+        self.assertIn(f"release edit {self.TAG}", calls[2])
+
+    def test_create_failure_propagates_nonzero(self):
+        result = self.run_publish(
+            [self.TAG, str(self.asset), self.sha],
+            env_extra={"FAKE_PROBE_MODE": "404", "FAKE_CREATE_RC": "4"})
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertNotIn("release upload", "\n".join(self.calls()))
+
+    def test_missing_args_exit_two_without_calling_gh(self):
+        for args in ([], [self.TAG], [self.TAG, str(self.asset), "s", "x"]):
+            with self.subTest(args=args):
+                result = self.run_publish(args)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(self.calls(), [])
+
+    def test_empty_tag_or_asset_exit_two(self):
+        for args in (["", str(self.asset)], [self.TAG, ""]):
+            with self.subTest(args=args):
+                result = self.run_publish(args)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(self.calls(), [])
+
+    def test_missing_asset_file_exit_two(self):
+        missing = Path(self.tmp.name) / "nope.tar.gz"
+        result = self.run_publish([self.TAG, str(missing), self.sha])
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_missing_gh_token_exit_two_without_calling_gh(self):
+        result = self.run_publish([self.TAG, str(self.asset), self.sha],
+                                  env_extra={"GH_TOKEN": ""})
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_help_exits_zero_without_calling_gh(self):
+        result = self.run_publish(["--help"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("publish_release.sh", result.stdout)
+        self.assertIn("TAG", result.stdout)
+        self.assertEqual(self.calls(), [])
+
+    def test_default_commit_sha_comes_from_git_head(self):
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(REPO_ROOT),
+                              capture_output=True, text=True)
+        self.assertEqual(head.returncode, 0, head.stderr)
+        result = self.run_publish([self.TAG, str(self.asset)],
+                                  env_extra={"FAKE_PROBE_MODE": "404"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"--target {head.stdout.strip()}", self.calls()[-1])
+
+    def test_repo_slug_falls_back_to_gh_repo_view(self):
+        result = self.run_publish(
+            [self.TAG, str(self.asset), self.sha],
+            env_extra={"GITHUB_REPOSITORY": "", "FAKE_PROBE_MODE": "404",
+                       "FAKE_REPO_SLUG": "fallback/repo"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        self.assertEqual(len(calls), 3)  # repo view + probe + create
+        self.assertIn("repo view --json nameWithOwner -q .nameWithOwner",
+                      calls[0])
+        self.assertIn("api --include repos/fallback/repo/releases/tags/"
+                      f"{self.TAG}", calls[1])
+        self.assertIn(f"release create {self.TAG}", calls[2])
+
+    def test_temp_files_cleaned_up_after_success(self):
+        result = self.run_publish([self.TAG, str(self.asset), self.sha],
+                                  env_extra={"FAKE_PROBE_MODE": "404"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(self.mktemp_dir.iterdir()), [])
+
+
 class TestProductionWorkflowContract(unittest.TestCase):
     """Stdlib-only text contract checks for the updated production workflow."""
 
@@ -643,10 +924,29 @@ class TestProductionWorkflowContract(unittest.TestCase):
         self.assertIn("check_release_asset_size.py funds.db.tar.gz", self.text)
         self.assertIn("--hard-limit-bytes 2147483648", self.text)
         self.assertIn('safety-limit-bytes "$RELEASE_SIZE_SAFETY_BYTES"', self.text)
-        # production tag kept; dispatch never releases (its guard excludes it)
-        self.assertIn('gh release create "v0.${date}" --generate-notes '
+        # idempotent publication (issue #50): same-day reruns update the
+        # existing release in place; the deterministic v0.<date> tag and
+        # the size gate before upload are unchanged
+        self.assertIn('bash scripts/publish_release.sh "v0.${date}" '
                       'funds.db.tar.gz', self.text)
+        self.assertIn("Create or update release", self.text)
         self.assertIn("GH_TOKEN: ${{ github.token }}", self.text)
+        self.assertNotIn("--generate-notes", self.text)
+        self.assertNotIn("gh release create", self.text)
+
+    def test_size_gate_precedes_release_publication(self):
+        tar_idx = self.text.index("tar -czf funds.db.tar.gz funds.db")
+        gate_idx = self.text.index("check_release_asset_size.py funds.db.tar.gz")
+        release_idx = self.text.index(
+            'bash scripts/publish_release.sh "v0.${date}"')
+        self.assertLess(tar_idx, gate_idx)
+        self.assertLess(gate_idx, release_idx)
+        # the publication step itself carries the push||schedule guard, so
+        # dispatch runs never release
+        step_start = self.text.rfind("\n      - name:", 0, release_idx)
+        self.assertIn("if: github.event_name == 'push' "
+                      "|| github.event_name == 'schedule'",
+                      self.text[step_start:release_idx])
 
     def test_dispatch_final_gate(self):
         self.assertIn(
@@ -663,7 +963,7 @@ class TestProductionWorkflowContract(unittest.TestCase):
         needles = ("scripts/fetch_dispatch.sh", "amfi.amfi_data_process",
                    "amfi.validate_db --db funds.db", "git add data/*",
                    "auto-commit-action", "tar -czf funds.db.tar.gz",
-                   "check_release_asset_size.py", "gh release create")
+                   "check_release_asset_size.py", "publish_release.sh")
         for needle in needles:
             with self.subTest(step=needle):
                 idx = self.text.index(needle)

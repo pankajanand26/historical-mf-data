@@ -119,11 +119,14 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'schedule'
         run: python scripts/check_release_asset_size.py funds.db.tar.gz --hard-limit-bytes 2147483648 --safety-limit-bytes "$RELEASE_SIZE_SAFETY_BYTES"
 
-      - name: Create release
+      # Idempotent publication (issue #50): a same-day rerun re-uploads the
+      # asset with --clobber and refreshes the deterministic notes on the
+      # existing release instead of failing on the v0.<date> tag.
+      - name: Create or update release
         if: github.event_name == 'push' || github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v0.${date}" --generate-notes funds.db.tar.gz
+        run: bash scripts/publish_release.sh "v0.${date}" funds.db.tar.gz
 
       # Final gate for dispatch runs: the dispatch fetch step always exits 0
       # (fetch_dispatch.sh records the real exit code as fetch_rc), so this

@@ -131,7 +131,13 @@ long-standing failure modes:
    with `start_date`/`end_date`/`refresh_existing` inputs. Pull
    requests run tests + CLI smoke only. Push/schedule runs are
    fail-closed (a failed fetch stops the job before build/commit/
-   release) and end in the `v0.<date>` release behind the size gate,
+   release) and end in the idempotent `v0.<date>` release publication
+   (`scripts/publish_release.sh`: same-day reruns re-upload the asset
+   with `--clobber` and refresh the deterministic notes in place — an
+   existing release is never deleted or recreated, and its tag target is
+   never moved; the existence probe is fail-closed, only a confirmed
+   404 creates and only a clean 200 updates, other API errors abort
+   before publishing) behind the size gate,
    with the advisory publication canary on scheduled runs; dispatch
    runs go through `scripts/fetch_dispatch.sh`, commit recovered data,
    and a final `always()` gate fails the run on a missing or non-zero
@@ -176,5 +182,18 @@ long-standing failure modes:
 * The one-time full snapshot load was executed locally via
   `scripts/snapshot_history.py` and pushed with the branch data; it is not
   part of any CI workflow.
-* Same-day production release reruns (`v0.<date>` tag collision, issue
-  #40) remain out of scope.
+* ~~Same-day production release reruns (`v0.<date>` tag collision,
+  tracked as issue #40)~~ — resolved (issue #50, branch
+  `fix/50-idempotent-release`): the production release step now calls
+  `scripts/publish_release.sh`, which is idempotent — a same-day rerun
+  re-uploads the asset with `--clobber` and refreshes the deterministic
+  notes (tag, build commit, workflow run link, asset name/size) on the
+  existing release, never deleting or recreating it and never moving its
+  tag target (the build commit records what the asset was rebuilt
+  from). Release existence is probed fail-closed via the GitHub API
+  with the HTTP status line: only a confirmed 404 takes the create path
+  and only a clean 200 the update path; operational probe errors
+  (auth/rate-limit/5xx/network) abort nonzero before any
+  create/upload/edit. The deterministic `v0.<date>` tag pattern is
+  unchanged, the size gate still runs before
+  the upload, and failures propagate nonzero (fail-closed).
