@@ -22,6 +22,7 @@ a `funds.db.tar.gz` asset for the Android app.
 | `python scripts/publication_canary.py --db funds.db` | advisory canary: is yesterday's (IST) publication in the DB? weekend targets skip; shortfalls warn, operational errors fail |
 | `python scripts/verify_display_names.py --data-dir data/2026` | read-only check that display names compose to the Android classifier's `(plan, option)` |
 | `python scripts/check_release_asset_size.py funds.db.tar.gz` | release asset size gate (see below) |
+| `bash scripts/publish_release.sh v0.<date> funds.db.tar.gz` | idempotent release publication: create, or in-place update on same-day reruns (see below) |
 
 Scripts and modules also work when run directly, e.g.
 `python src/amfi/amfi_fetch.py` and `python src/amfi/amfi_data_process.py`
@@ -123,6 +124,17 @@ ISIN placeholders are normalized to empty.
 GitHub release uploads fail above 2 GiB, so `funds.db.tar.gz` is kept
 below a decimal safety threshold of **1.9 GB** (hard limit 2 GiB =
 2,147,483,648 bytes), enforced by `scripts/check_release_asset_size.py`.
+Publication is **idempotent**: `scripts/publish_release.sh` creates the
+`v0.<date>` release, or — on a same-day rerun, when the tag already
+exists — re-uploads the asset with `--clobber` and refreshes the
+deterministic notes (tag, build commit, workflow run link, asset name
+and size) on the existing release in place; a release is never deleted
+or recreated, its tag target is never moved (the notes' build commit
+records what the asset was rebuilt from), and the size gate always runs
+before the upload. Publication is **fail-closed**: release existence is
+probed via the GitHub API with its HTTP status — only a confirmed 404
+creates and only a clean 200 updates; operational probe errors (auth,
+rate limit, 5xx, network) fail the run before anything is published.
 
 ### Workflows
 
@@ -139,8 +151,12 @@ below a decimal safety threshold of **1.9 GB** (hard limit 2 GiB =
   validation is blocking), commit `data/*` (explicit `file_pattern`, so
   generated files like `funds.db` or `__pycache__` are never committed),
   run the advisory publication canary on scheduled runs, and — on
-  push/schedule only — create the `v0.<date>` release with the tarball
-  behind the 1.9 GB / 2 GiB size gate. Dispatch runs use
+  push/schedule only — publish the `v0.<date>` release with the tarball
+  via `scripts/publish_release.sh`, **idempotently** (issue #50): a
+  same-day rerun re-uploads the asset with `--clobber` and refreshes the
+  deterministic notes on the existing release instead of failing on the
+  tag collision. The 1.9 GB / 2 GiB size gate always runs before the
+  upload. Dispatch runs use
   `scripts/fetch_dispatch.sh` (input validation, exit code captured as
   `fetch_rc`), commit whatever data was recovered, and a final
   `always()` gate then fails the run if `fetch_rc` is missing or
